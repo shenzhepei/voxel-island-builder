@@ -1655,15 +1655,6 @@ function PlacementPreview() {
                 depthWrite={false}
               />
             </mesh>
-            <mesh raycast={() => null}>
-              <boxGeometry args={[1.03, 1.03, 1.03]} />
-              <meshBasicMaterial
-                color={canPlace ? "#ffffff" : "#ffdfdf"}
-                transparent
-                opacity={0.45}
-                wireframe
-              />
-            </mesh>
           </group>
         );
       })}

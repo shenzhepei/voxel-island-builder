@@ -1,4 +1,4 @@
-import { Cuboid, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { useEffect } from "react";
 import { Canvas } from "@react-three/fiber";
 import { blockIds, blocks } from "../game/data";
@@ -10,6 +10,26 @@ import {
   BlockInventoryModel,
   type BlockConnections,
 } from "../scene/GameScene";
+
+function CubeIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
+      <path d="m4 7.5 8 4.5 8-4.5" />
+      <path d="M12 12v9" />
+    </svg>
+  );
+}
 
 function InventoryIcon({ blockId, blockSet }: { blockId?: BlockId; blockSet?: BlockSetDefinition }) {
   const parts = blockSet?.blocks ?? (blockId ? [{ blockId, offset: { x: 0, y: 0, z: 0 } }] : []);
@@ -175,7 +195,7 @@ function BlockDetails() {
   return (
     <section className="detail-panel">
       <div className="panel-title">
-        <Cuboid size={18} />
+        <CubeIcon />
         <h2>{definition.name}</h2>
       </div>
       <div className="detail-grid">
@@ -245,7 +265,7 @@ export function Hud() {
       <aside className="catalog-panel">
         <div className="inventory-head">
           <div className="panel-title">
-            <Cuboid size={18} />
+            <CubeIcon />
             <h2>背包</h2>
           </div>
           <div className="inventory-tabs" role="tablist" aria-label="背包分类">
