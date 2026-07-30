@@ -1,0 +1,1902 @@
+import { OrbitControls, Sparkles } from "@react-three/drei";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { CuboidCollider, Physics, RigidBody } from "@react-three/rapier";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  BackSide,
+  BufferAttribute,
+  BufferGeometry,
+  CanvasTexture,
+  Color,
+  CubeCamera,
+  DoubleSide,
+  LinearFilter,
+  Matrix4,
+  MeshStandardMaterial,
+  Quaternion,
+  RepeatWrapping,
+  SRGBColorSpace,
+  Vector2,
+  Vector3,
+  WebGLCubeRenderTarget,
+} from "three";
+import type {
+  DirectionalLight,
+  Group,
+  InstancedMesh,
+  MeshBasicMaterial,
+  Texture,
+} from "three";
+import { blocks, gridSize } from "../game/data";
+import {
+  canPlaceBlock,
+  canPlaceBlockSet,
+  getBlocksAt,
+  getBlockSetPositions,
+  hasInventory,
+} from "../game/math";
+import { useGameStore } from "../game/store";
+import type { BlockId, GridPosition, WorldBlock } from "../game/types";
+
+const blockGap = 0;
+const sandNormalScale = new Vector2(0.32, 0.32);
+const dirtNormalScale = new Vector2(0.34, 0.34);
+const waterSideNormalScale = new Vector2(0.08, 0.08);
+const waterTopNormalScale = new Vector2(0.22, 0.22);
+const grassBladesPerBlock = 64;
+const grassBladeGridSize = 8;
+const grassBladeMinHeight = 0.22;
+const grassBladeHeightRange = 0.12;
+const grassBaseY = -0.5;
+const dayLengthSeconds = 90;
+const clockPanelDistance = 5;
+const clockPanelSize: [number, number] = [0.24, 0.086];
+const clockPanelMargin = 0.06;
+const horizonRadius = 86;
+const horizonY = -1.18;
+const reflectionCaptureInterval = 1.2;
+const reflectionResolution = 64;
+
+let sandTextures: { normalMap: Texture; roughnessMap: Texture } | null = null;
+let dirtTextures: {
+  dirtMap: Texture;
+  dirtNormalMap: Texture;
+  dirtRoughnessMap: Texture;
+} | null = null;
+let waterTextures: { surfaceMap: Texture; rippleMap: Texture } | null = null;
+
+function createNoiseTexture(kind: "normal" | "roughness") {
+  const size = 96;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d")!;
+  const image = context.createImageData(size, size);
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const i = (y * size + x) * 4;
+      const grain = Math.random();
+      const wave = Math.sin(x * 0.65) * 0.5 + Math.cos(y * 0.5) * 0.5;
+
+      if (kind === "normal") {
+        image.data[i] = 124 + wave * 12 + grain * 12;
+        image.data[i + 1] = 126 + Math.cos((x + y) * 0.42) * 10 + grain * 10;
+        image.data[i + 2] = 232 + grain * 18;
+      } else {
+        const roughness = 178 + grain * 62 + wave * 16;
+        image.data[i] = roughness;
+        image.data[i + 1] = roughness;
+        image.data[i + 2] = roughness;
+      }
+
+      image.data[i + 3] = 255;
+    }
+  }
+
+  context.putImageData(image, 0, 0);
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.repeat.set(1, 1);
+  return texture;
+}
+
+function getSandTextures() {
+  sandTextures ??= {
+    normalMap: createNoiseTexture("normal"),
+    roughnessMap: createNoiseTexture("roughness"),
+  };
+
+  return sandTextures;
+}
+
+function textureNoiseHash(x: number, y: number, seed: number) {
+  let value = Math.imul(x + seed * 101, 374761393);
+  value = Math.imul(value ^ Math.imul(y + seed * 37, 668265263), 1274126177);
+  value ^= value >>> 13;
+  return (value >>> 0) / 4294967295;
+}
+
+function sampleTileableTextureNoise(
+  u: number,
+  v: number,
+  cells: number,
+  seed: number,
+) {
+  const x = u * cells;
+  const y = v * cells;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const smoothX = (x - x0) ** 2 * (3 - 2 * (x - x0));
+  const smoothY = (y - y0) ** 2 * (3 - 2 * (y - y0));
+  const wrap = (value: number) => ((value % cells) + cells) % cells;
+  const topLeft = textureNoiseHash(wrap(x0), wrap(y0), seed);
+  const topRight = textureNoiseHash(wrap(x0 + 1), wrap(y0), seed);
+  const bottomLeft = textureNoiseHash(wrap(x0), wrap(y0 + 1), seed);
+  const bottomRight = textureNoiseHash(wrap(x0 + 1), wrap(y0 + 1), seed);
+  const top = topLeft + (topRight - topLeft) * smoothX;
+  const bottom = bottomLeft + (bottomRight - bottomLeft) * smoothX;
+  return top + (bottom - top) * smoothY;
+}
+
+function createTileableHeightField(size: number, seed: number) {
+  const heights = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const v = y / size;
+      const warpX =
+        (sampleTileableTextureNoise(u, v, 3, seed + 41) - 0.5) * 0.18;
+      const warpY =
+        (sampleTileableTextureNoise(u, v, 4, seed + 73) - 0.5) * 0.18;
+      const warpedU = u + warpX;
+      const warpedV = v + warpY;
+      const broad = sampleTileableTextureNoise(warpedU, warpedV, 4, seed);
+      const medium = sampleTileableTextureNoise(
+        warpedU,
+        warpedV,
+        9,
+        seed + 17,
+      );
+      const detail = sampleTileableTextureNoise(
+        warpedU,
+        warpedV,
+        19,
+        seed + 29,
+      );
+      heights[y * size + x] = broad * 0.54 + medium * 0.31 + detail * 0.15;
+    }
+  }
+
+  return heights;
+}
+
+function createGeneratedTexture(
+  size: number,
+  pixels: Uint8ClampedArray,
+  colorMap = false,
+) {
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d")!;
+  const image = context.createImageData(size, size);
+  image.data.set(pixels);
+  context.putImageData(image, 0, 0);
+
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.repeat.set(1, 1);
+  texture.anisotropy = 8;
+  if (colorMap) texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
+function writeHeightNormal(
+  pixels: Uint8ClampedArray,
+  index: number,
+  heights: Float32Array,
+  size: number,
+  x: number,
+  y: number,
+  strength: number,
+  wrapY = true,
+) {
+  const sample = (sampleX: number, sampleY: number) => {
+    const wrappedX = (sampleX + size) % size;
+    const resolvedY = wrapY
+      ? (sampleY + size) % size
+      : Math.max(0, Math.min(size - 1, sampleY));
+    return heights[resolvedY * size + wrappedX];
+  };
+  const dx = (sample(x + 1, y) - sample(x - 1, y)) * strength;
+  const dy = (sample(x, y + 1) - sample(x, y - 1)) * strength;
+  const length = Math.hypot(dx, dy, 1);
+  pixels[index] = (-dx / length) * 127 + 128;
+  pixels[index + 1] = (-dy / length) * 127 + 128;
+  pixels[index + 2] = (1 / length) * 127 + 128;
+  pixels[index + 3] = 255;
+}
+
+function createDirtTextures() {
+  const size = 128;
+  const dirtHeights = createTileableHeightField(size, 251);
+  const dirtColor = new Uint8ClampedArray(size * size * 4);
+  const dirtNormal = new Uint8ClampedArray(size * size * 4);
+  const dirtRoughness = new Uint8ClampedArray(size * size * 4);
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const pixel = y * size + x;
+      const index = pixel * 4;
+      const dirtHeight = dirtHeights[pixel];
+      const mineralPatch = sampleTileableTextureNoise(
+        x / size,
+        y / size,
+        7,
+        613,
+      );
+      const dirtVariation = dirtHeight - 0.5;
+      const mineralVariation = mineralPatch - 0.5;
+
+      dirtColor[index] = 108 + dirtVariation * 42 + mineralVariation * 12;
+      dirtColor[index + 1] =
+        79 + dirtVariation * 34 + mineralVariation * 8;
+      dirtColor[index + 2] =
+        51 + dirtVariation * 26 + mineralVariation * 5;
+      dirtColor[index + 3] = 255;
+
+      const dirtRoughnessValue =
+        218 - dirtVariation * 24 + mineralVariation * 8;
+      dirtRoughness[index] = dirtRoughnessValue;
+      dirtRoughness[index + 1] = dirtRoughnessValue;
+      dirtRoughness[index + 2] = dirtRoughnessValue;
+      dirtRoughness[index + 3] = 255;
+    }
+  }
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const index = (y * size + x) * 4;
+      writeHeightNormal(dirtNormal, index, dirtHeights, size, x, y, 6.5);
+    }
+  }
+
+  return {
+    dirtMap: createGeneratedTexture(size, dirtColor, true),
+    dirtNormalMap: createGeneratedTexture(size, dirtNormal),
+    dirtRoughnessMap: createGeneratedTexture(size, dirtRoughness),
+  };
+}
+
+function getDirtTextures() {
+  dirtTextures ??= createDirtTextures();
+  return dirtTextures;
+}
+
+function grassRandom(
+  x: number,
+  y: number,
+  z: number,
+  blade: number,
+  channel: number,
+) {
+  let value = Math.imul(x + 131, 73856093);
+  value ^= Math.imul(y + 197, 19349663);
+  value ^= Math.imul(z + 263, 83492791);
+  value ^= Math.imul(blade + channel * 71, 2654435761);
+  value = Math.imul(value ^ (value >>> 15), 2246822519);
+  value ^= value >>> 13;
+  return (value >>> 0) / 4294967295;
+}
+
+function createGrassBladeGeometry() {
+  const geometry = new BufferGeometry();
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const heights = [0, 0.28, 0.58, 0.82, 1];
+  const widths = [1, 0.92, 0.68, 0.4, 0.02];
+  const baseColor = new Color("#314b24");
+  const middleColor = new Color("#6f9e51");
+  const tipColor = new Color("#b7d69d");
+
+  const addRibbon = (angle: number) => {
+    const start = positions.length / 3;
+    const sideX = Math.cos(angle);
+    const sideZ = -Math.sin(angle);
+    const bendX = Math.sin(angle);
+    const bendZ = Math.cos(angle);
+
+    heights.forEach((height, section) => {
+      const halfWidth = widths[section] * 0.032;
+      const bend = height * height * 0.055;
+      const centerX = bendX * bend;
+      const centerZ = bendZ * bend;
+      const color = new Color();
+
+      if (height < 0.58) {
+        color.lerpColors(baseColor, middleColor, height / 0.58);
+      } else {
+        color.lerpColors(
+          middleColor,
+          tipColor,
+          (height - 0.58) / 0.42,
+        );
+      }
+
+      positions.push(
+        centerX - sideX * halfWidth,
+        height,
+        centerZ - sideZ * halfWidth,
+        centerX + sideX * halfWidth,
+        height,
+        centerZ + sideZ * halfWidth,
+      );
+      colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+      uvs.push(0, height, 1, height);
+
+      if (section < heights.length - 1) {
+        const row = start + section * 2;
+        indices.push(row, row + 1, row + 3, row, row + 3, row + 2);
+      }
+    });
+  };
+
+  addRibbon(0);
+  addRibbon(Math.PI / 2);
+  geometry.setAttribute(
+    "position",
+    new BufferAttribute(new Float32Array(positions), 3),
+  );
+  geometry.setAttribute(
+    "color",
+    new BufferAttribute(new Float32Array(colors), 3),
+  );
+  geometry.setAttribute("uv", new BufferAttribute(new Float32Array(uvs), 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+type GrassBladeInstance = {
+  position: [number, number, number];
+  rotation: number;
+  scale: [number, number, number];
+  tint: Color;
+};
+
+type GrassWindUniforms = {
+  uGrassTime: { value: number };
+};
+
+function createGrassBladeMaterial(windUniforms: GrassWindUniforms) {
+  const material = new MeshStandardMaterial({
+    color: "#ffffff",
+    emissive: "#10200d",
+    emissiveIntensity: 0.08,
+    metalness: 0,
+    roughness: 0.9,
+    side: DoubleSide,
+    vertexColors: true,
+  });
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uGrassTime = windUniforms.uGrassTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>\nuniform float uGrassTime;`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+float bladeHeight = clamp(position.y, 0.0, 1.0);
+vec3 grassAnchor = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+float broadWind = sin(uGrassTime * 1.15 + grassAnchor.x * 0.72 + grassAnchor.z * 0.48);
+float fineWind = sin(uGrassTime * 2.05 + grassAnchor.x * 2.3 - grassAnchor.z * 1.8) * 0.35;
+float grassSway = (broadWind + fineWind) * pow(bladeHeight, 2.15);
+transformed.x += grassSway * 0.065;
+transformed.z += grassSway * 0.032;`,
+      );
+  };
+  material.customProgramCacheKey = () => "voxel-fluffy-grass-v1";
+  return material;
+}
+
+function FluffyGrass() {
+  const meshRef = useRef<InstancedMesh>(null);
+  const worldBlocks = useGameStore((state) => state.worldBlocks);
+  const windUniforms = useMemo(
+    () => ({ uGrassTime: { value: 0 } }),
+    [],
+  );
+  const geometry = useMemo(() => createGrassBladeGeometry(), []);
+  const material = useMemo(
+    () => createGrassBladeMaterial(windUniforms),
+    [windUniforms],
+  );
+  const instances = useMemo<GrassBladeInstance[]>(() => {
+    const nextInstances: GrassBladeInstance[] = [];
+
+    worldBlocks.forEach((block) => {
+      if (block.blockId !== "grassBlock") return;
+      const [blockX, blockY, blockZ] = toWorldPosition(block.position);
+      for (let blade = 0; blade < grassBladesPerBlock; blade += 1) {
+        const column = blade % grassBladeGridSize;
+        const row = Math.floor(blade / grassBladeGridSize);
+        const jitterX = grassRandom(
+          block.position.x,
+          block.position.y,
+          block.position.z,
+          blade,
+          0,
+        );
+        const jitterZ = grassRandom(
+          block.position.x,
+          block.position.y,
+          block.position.z,
+          blade,
+          1,
+        );
+        const heightVariation = grassRandom(
+          block.position.x,
+          block.position.y,
+          block.position.z,
+          blade,
+          2,
+        );
+        const widthVariation = grassRandom(
+          block.position.x,
+          block.position.y,
+          block.position.z,
+          blade,
+          3,
+        );
+        const colorVariation = grassRandom(
+          block.position.x,
+          block.position.y,
+          block.position.z,
+          blade,
+          4,
+        );
+        const offsetX =
+          -0.5 +
+          (column + 0.5 + (jitterX - 0.5) * 0.55) / grassBladeGridSize;
+        const offsetZ =
+          -0.5 +
+          (row + 0.5 + (jitterZ - 0.5) * 0.55) / grassBladeGridSize;
+        const tint = new Color().setHSL(
+          0.255 + (colorVariation - 0.5) * 0.035,
+          0.2 + colorVariation * 0.08,
+          0.82 + colorVariation * 0.1,
+        );
+
+        nextInstances.push({
+          position: [
+            blockX + offsetX,
+            blockY + grassBaseY,
+            blockZ + offsetZ,
+          ],
+          rotation:
+            grassRandom(
+              block.position.x,
+              block.position.y,
+              block.position.z,
+              blade,
+              5,
+            ) *
+            Math.PI *
+            2,
+          scale: [
+            0.78 + widthVariation * 0.5,
+            grassBladeMinHeight + heightVariation * grassBladeHeightRange,
+            0.78 + widthVariation * 0.5,
+          ],
+          tint,
+        });
+      }
+    });
+
+    return nextInstances;
+  }, [worldBlocks]);
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const matrix = new Matrix4();
+    const position = new Vector3();
+    const quaternion = new Quaternion();
+    const scale = new Vector3();
+    const up = new Vector3(0, 1, 0);
+
+    instances.forEach((blade, index) => {
+      position.set(...blade.position);
+      quaternion.setFromAxisAngle(up, blade.rotation);
+      scale.set(...blade.scale);
+      matrix.compose(position, quaternion, scale);
+      mesh.setMatrixAt(index, matrix);
+      mesh.setColorAt(index, blade.tint);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+  }, [instances]);
+
+  useEffect(
+    () => () => {
+      geometry.dispose();
+      material.dispose();
+    },
+    [geometry, material],
+  );
+
+  useFrame((state) => {
+    windUniforms.uGrassTime.value = state.clock.elapsedTime;
+  });
+
+  if (instances.length === 0) return null;
+
+  return (
+    <instancedMesh
+      key={instances.length}
+      ref={meshRef}
+      args={[geometry, material, instances.length]}
+      castShadow={false}
+      receiveShadow
+      raycast={() => null}
+    />
+  );
+}
+
+function createWaterTexture(kind: "surface" | "ripple") {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d")!;
+  const image = context.createImageData(size, size);
+  const heights = createTileableHeightField(size, kind === "surface" ? 19 : 83);
+  const sampleHeight = (x: number, y: number) =>
+    heights[((y + size) % size) * size + ((x + size) % size)];
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const i = (y * size + x) * 4;
+      const height = heights[y * size + x];
+
+      if (kind === "surface") {
+        const variation = (height - 0.5) * 28;
+        image.data[i] = 70 + variation * 0.45;
+        image.data[i + 1] = 184 + variation * 0.72;
+        image.data[i + 2] = 214 + variation;
+      } else {
+        const dx = (sampleHeight(x + 1, y) - sampleHeight(x - 1, y)) * 5.5;
+        const dy = (sampleHeight(x, y + 1) - sampleHeight(x, y - 1)) * 5.5;
+        const length = Math.hypot(dx, dy, 1);
+        image.data[i] = (-dx / length) * 127 + 128;
+        image.data[i + 1] = (-dy / length) * 127 + 128;
+        image.data[i + 2] = (1 / length) * 127 + 128;
+      }
+
+      image.data[i + 3] = 255;
+    }
+  }
+
+  context.putImageData(image, 0, 0);
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.repeat.set(
+    kind === "surface" ? 0.7 : 1.2,
+    kind === "surface" ? 0.7 : 1.2,
+  );
+  return texture;
+}
+
+function getWaterTextures() {
+  waterTextures ??= {
+    surfaceMap: createWaterTexture("surface"),
+    rippleMap: createWaterTexture("ripple"),
+  };
+
+  return waterTextures;
+}
+
+function cloneWaterTextures() {
+  const templates = getWaterTextures();
+  const surfaceMap = templates.surfaceMap.clone();
+  const topNormalMap = templates.rippleMap.clone();
+  const sideNormalMap = templates.rippleMap.clone();
+  sideNormalMap.repeat.set(1, 1);
+  surfaceMap.needsUpdate = true;
+  topNormalMap.needsUpdate = true;
+  sideNormalMap.needsUpdate = true;
+
+  return { surfaceMap, topNormalMap, sideNormalMap };
+}
+
+export type BlockConnections = {
+  negativeX: boolean;
+  positiveX: boolean;
+  negativeY: boolean;
+  positiveY: boolean;
+  negativeZ: boolean;
+  positiveZ: boolean;
+};
+
+type BlockBounds = {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+};
+
+function positionKey(position: GridPosition) {
+  return `${position.x}:${position.y}:${position.z}`;
+}
+
+function createBlockConnectionMap(worldBlocks: WorldBlock[]) {
+  const byPosition = new Map<string, Set<BlockId>>();
+  worldBlocks.forEach((block) => {
+    const key = positionKey(block.position);
+    const blockIdsAtPosition = byPosition.get(key) ?? new Set<BlockId>();
+    blockIdsAtPosition.add(block.blockId);
+    byPosition.set(key, blockIdsAtPosition);
+  });
+  const connections = new Map<string, BlockConnections>();
+
+  worldBlocks.forEach((block) => {
+    const isSameAt = (x: number, y: number, z: number) =>
+      byPosition.get(`${x}:${y}:${z}`)?.has(block.blockId) ?? false;
+    const { x, y, z } = block.position;
+
+    connections.set(block.instanceId, {
+      negativeX: isSameAt(x - 1, y, z),
+      positiveX: isSameAt(x + 1, y, z),
+      negativeY: isSameAt(x, y - 1, z),
+      positiveY: isSameAt(x, y + 1, z),
+      negativeZ: isSameAt(x, y, z - 1),
+      positiveZ: isSameAt(x, y, z + 1),
+    });
+  });
+
+  return connections;
+}
+
+function getBlockBounds(connections: BlockConnections, gap: number) {
+  const inset = gap / 2;
+  return {
+    minX: connections.negativeX ? -0.5 : -0.5 + inset,
+    maxX: connections.positiveX ? 0.5 : 0.5 - inset,
+    minY: connections.negativeY ? -0.5 : -0.5 + inset,
+    maxY: connections.positiveY ? 0.5 : 0.5 - inset,
+    minZ: connections.negativeZ ? -0.5 : -0.5 + inset,
+    maxZ: connections.positiveZ ? 0.5 : 0.5 - inset,
+  } satisfies BlockBounds;
+}
+
+type WaterCornerHeights = [number, number, number, number];
+
+function createWaterTopGeometry(
+  heights: WaterCornerHeights,
+  bounds: BlockBounds,
+) {
+  const geometry = new BufferGeometry();
+  const [northWest, northEast, southEast, southWest] = heights.map(
+    (height) => -0.5 + height,
+  );
+  geometry.setAttribute(
+    "position",
+    new BufferAttribute(
+      new Float32Array([
+        bounds.minX,
+        northWest,
+        bounds.minZ,
+        bounds.maxX,
+        northEast,
+        bounds.minZ,
+        bounds.maxX,
+        southEast,
+        bounds.maxZ,
+        bounds.minX,
+        southWest,
+        bounds.maxZ,
+      ]),
+      3,
+    ),
+  );
+  geometry.setAttribute(
+    "uv",
+    new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), 2),
+  );
+  geometry.setIndex([0, 2, 1, 0, 3, 2]);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function createWaterSideGeometry(
+  heights: WaterCornerHeights,
+  bounds: BlockBounds,
+  connections: BlockConnections,
+) {
+  const geometry = new BufferGeometry();
+  const bottom = -0.5;
+  const tops = heights.map((height) => -0.5 + height);
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const addSide = (
+    bottomLeft: [number, number, number],
+    bottomRight: [number, number, number],
+    topRight: [number, number, number],
+    topLeft: [number, number, number],
+  ) => {
+    const start = positions.length / 3;
+    [bottomLeft, bottomRight, topRight, topLeft].forEach((vertex) =>
+      positions.push(...vertex),
+    );
+    uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+    indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+  };
+
+  if (!connections.negativeZ) {
+    addSide(
+      [bounds.minX, bottom, bounds.minZ],
+      [bounds.maxX, bottom, bounds.minZ],
+      [bounds.maxX, tops[1], bounds.minZ],
+      [bounds.minX, tops[0], bounds.minZ],
+    );
+  }
+  if (!connections.positiveX) {
+    addSide(
+      [bounds.maxX, bottom, bounds.minZ],
+      [bounds.maxX, bottom, bounds.maxZ],
+      [bounds.maxX, tops[2], bounds.maxZ],
+      [bounds.maxX, tops[1], bounds.minZ],
+    );
+  }
+  if (!connections.positiveZ) {
+    addSide(
+      [bounds.maxX, bottom, bounds.maxZ],
+      [bounds.minX, bottom, bounds.maxZ],
+      [bounds.minX, tops[3], bounds.maxZ],
+      [bounds.maxX, tops[2], bounds.maxZ],
+    );
+  }
+  if (!connections.negativeX) {
+    addSide(
+      [bounds.minX, bottom, bounds.maxZ],
+      [bounds.minX, bottom, bounds.minZ],
+      [bounds.minX, tops[0], bounds.minZ],
+      [bounds.minX, tops[3], bounds.maxZ],
+    );
+  }
+
+  geometry.setAttribute(
+    "position",
+    new BufferAttribute(new Float32Array(positions), 3),
+  );
+  geometry.setAttribute(
+    "uv",
+    new BufferAttribute(new Float32Array(uvs), 2),
+  );
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+const isolatedBlockConnections: BlockConnections = {
+  negativeX: false,
+  positiveX: false,
+  negativeY: false,
+  positiveY: false,
+  negativeZ: false,
+  positiveZ: false,
+};
+
+function InventoryGrassBlades() {
+  const meshRef = useRef<InstancedMesh>(null);
+  const windUniforms = useMemo<GrassWindUniforms>(
+    () => ({ uGrassTime: { value: 0 } }),
+    [],
+  );
+  const geometry = useMemo(() => createGrassBladeGeometry(), []);
+  const material = useMemo(
+    () => createGrassBladeMaterial(windUniforms),
+    [windUniforms],
+  );
+  const instances = useMemo<GrassBladeInstance[]>(() => {
+    const nextInstances: GrassBladeInstance[] = [];
+
+    for (let blade = 0; blade < grassBladesPerBlock; blade += 1) {
+      const column = blade % grassBladeGridSize;
+      const row = Math.floor(blade / grassBladeGridSize);
+      const jitterX = grassRandom(17, 0, 29, blade, 0);
+      const jitterZ = grassRandom(17, 0, 29, blade, 1);
+      const heightVariation = grassRandom(17, 0, 29, blade, 2);
+      const widthVariation = grassRandom(17, 0, 29, blade, 3);
+      const colorVariation = grassRandom(17, 0, 29, blade, 4);
+      const offsetX =
+        -0.5 +
+        (column + 0.5 + (jitterX - 0.5) * 0.55) / grassBladeGridSize;
+      const offsetZ =
+        -0.5 +
+        (row + 0.5 + (jitterZ - 0.5) * 0.55) / grassBladeGridSize;
+
+      nextInstances.push({
+        position: [offsetX, grassBaseY, offsetZ],
+        rotation: grassRandom(17, 0, 29, blade, 5) * Math.PI * 2,
+        scale: [
+          0.78 + widthVariation * 0.5,
+          grassBladeMinHeight + heightVariation * grassBladeHeightRange,
+          0.78 + widthVariation * 0.5,
+        ],
+        tint: new Color().setHSL(
+          0.255 + (colorVariation - 0.5) * 0.035,
+          0.2 + colorVariation * 0.08,
+          0.82 + colorVariation * 0.1,
+        ),
+      });
+    }
+
+    return nextInstances;
+  }, []);
+
+  useLayoutEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const matrix = new Matrix4();
+    const position = new Vector3();
+    const quaternion = new Quaternion();
+    const scale = new Vector3();
+    const up = new Vector3(0, 1, 0);
+
+    instances.forEach((blade, index) => {
+      position.set(...blade.position);
+      quaternion.setFromAxisAngle(up, blade.rotation);
+      scale.set(...blade.scale);
+      matrix.compose(position, quaternion, scale);
+      mesh.setMatrixAt(index, matrix);
+      mesh.setColorAt(index, blade.tint);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+  }, [instances]);
+
+  useEffect(
+    () => () => {
+      geometry.dispose();
+      material.dispose();
+    },
+    [geometry, material],
+  );
+
+  useFrame((state) => {
+    windUniforms.uGrassTime.value = state.clock.elapsedTime;
+  });
+
+  return (
+    <instancedMesh
+      ref={meshRef}
+      args={[geometry, material, instances.length]}
+      raycast={() => null}
+    />
+  );
+}
+
+export function BlockInventoryModel({
+  blockId,
+  connections = isolatedBlockConnections,
+}: {
+  blockId: BlockId;
+  connections?: BlockConnections;
+}) {
+  const definition = blocks[blockId];
+  const isDirt = blockId === "normalBlock";
+  const isGrass = blockId === "grassBlock";
+  const isSand = blockId === "sandBlock";
+  const isWater = blockId === "waterBlock";
+  const dirtMaps = isDirt ? getDirtTextures() : null;
+  const sandMaps = isSand ? getSandTextures() : null;
+  const blockBounds = getBlockBounds(connections, blockGap);
+  const waterBounds = getBlockBounds(connections, blockGap);
+  const blockSize: [number, number, number] = [
+    blockBounds.maxX - blockBounds.minX,
+    blockBounds.maxY - blockBounds.minY,
+    blockBounds.maxZ - blockBounds.minZ,
+  ];
+  const blockOffset: [number, number, number] = [
+    (blockBounds.minX + blockBounds.maxX) / 2,
+    (blockBounds.minY + blockBounds.maxY) / 2,
+    (blockBounds.minZ + blockBounds.maxZ) / 2,
+  ];
+  const waterMaps = useMemo(
+    () => (isWater ? cloneWaterTextures() : null),
+    [isWater],
+  );
+  const waterHeights = useMemo<WaterCornerHeights>(
+    () => [1, 1, 1, 1],
+    [],
+  );
+  const waterTopGeometry = useMemo(
+    () => createWaterTopGeometry(waterHeights, waterBounds),
+    [
+      waterBounds.maxX,
+      waterBounds.maxZ,
+      waterBounds.minX,
+      waterBounds.minZ,
+      waterHeights,
+    ],
+  );
+  const waterSideGeometry = useMemo(
+    () => createWaterSideGeometry(waterHeights, waterBounds, connections),
+    [
+      connections,
+      waterBounds.maxX,
+      waterBounds.maxZ,
+      waterBounds.minX,
+      waterBounds.minZ,
+      waterHeights,
+    ],
+  );
+
+  useEffect(
+    () => () => {
+      waterTopGeometry.dispose();
+      waterSideGeometry.dispose();
+    },
+    [waterSideGeometry, waterTopGeometry],
+  );
+
+  useEffect(
+    () => () => {
+      waterMaps?.surfaceMap.dispose();
+      waterMaps?.topNormalMap.dispose();
+      waterMaps?.sideNormalMap.dispose();
+    },
+    [waterMaps],
+  );
+
+  useFrame((state) => {
+    if (!waterMaps) return;
+    const time = state.clock.elapsedTime;
+    waterMaps.surfaceMap.offset.set(time * 0.006, time * 0.004);
+    waterMaps.topNormalMap.offset.set(time * -0.007, time * 0.011);
+    waterMaps.sideNormalMap.offset.set(time * -0.005, time * 0.008);
+  });
+
+  if (isGrass) {
+    return <InventoryGrassBlades />;
+  }
+
+  if (isWater) {
+    return (
+      <>
+        <mesh geometry={waterSideGeometry}>
+          <meshPhysicalMaterial
+            color={definition.color}
+            emissive={definition.emissive ?? "#000000"}
+            emissiveIntensity={0.12}
+            normalMap={waterMaps?.sideNormalMap}
+            normalScale={waterSideNormalScale}
+            roughness={0.18}
+            metalness={0}
+            ior={1.333}
+            reflectivity={0.45}
+            clearcoat={0.35}
+            clearcoatRoughness={0.18}
+            envMapIntensity={0.72}
+            transparent
+            opacity={0.5}
+            depthWrite={false}
+            side={DoubleSide}
+          />
+        </mesh>
+        {!connections.positiveY && (
+          <mesh geometry={waterTopGeometry}>
+            <meshPhysicalMaterial
+              color={definition.topColor}
+              emissive={definition.emissive ?? "#000000"}
+              emissiveIntensity={0.1}
+              normalMap={waterMaps?.topNormalMap}
+              normalScale={waterTopNormalScale}
+              map={waterMaps?.surfaceMap}
+              roughness={0.1}
+              metalness={0}
+              ior={1.333}
+              reflectivity={0.68}
+              clearcoat={1}
+              clearcoatRoughness={0.08}
+              envMapIntensity={1.4}
+              specularIntensity={1}
+              specularColor="#dff8ff"
+              transparent
+              opacity={0.82}
+              depthWrite={false}
+              side={DoubleSide}
+            />
+          </mesh>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <mesh position={blockOffset}>
+        <boxGeometry args={blockSize} />
+        <meshStandardMaterial
+          color={dirtMaps ? "#ffffff" : definition.color}
+          map={dirtMaps?.dirtMap}
+          normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
+          normalScale={
+            dirtMaps
+              ? dirtNormalScale
+              : sandMaps
+                ? sandNormalScale
+                : undefined
+          }
+          roughnessMap={dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap}
+          roughness={dirtMaps ? 0.92 : sandMaps ? 0.92 : 0.78}
+          metalness={0}
+        />
+      </mesh>
+      {!connections.positiveY && (
+        <mesh
+          position={[
+            (blockBounds.minX + blockBounds.maxX) / 2,
+            blockBounds.maxY,
+            (blockBounds.minZ + blockBounds.maxZ) / 2,
+          ]}
+          rotation={[-Math.PI / 2, 0, 0]}
+        >
+          <planeGeometry args={[blockSize[0], blockSize[2]]} />
+          <meshStandardMaterial
+            color={dirtMaps ? "#ffffff" : definition.topColor}
+            map={dirtMaps?.dirtMap}
+            normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
+            normalScale={
+              dirtMaps
+                ? dirtNormalScale
+                : sandMaps
+                  ? sandNormalScale
+                  : undefined
+            }
+            roughnessMap={
+              dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap
+            }
+            roughness={dirtMaps ? 0.92 : sandMaps ? 0.96 : 0.82}
+            metalness={0}
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
+        </mesh>
+      )}
+    </>
+  );
+}
+
+function toWorldPosition(position: GridPosition): [number, number, number] {
+  return [
+    position.x - gridSize / 2 + 0.5,
+    position.y + 0.5,
+    position.z - gridSize / 2 + 0.5,
+  ];
+}
+
+function SceneReflectionEnvironment() {
+  const { gl, scene } = useThree();
+  const worldBlocks = useGameStore((state) => state.worldBlocks);
+  const lastCaptureRef = useRef(-Infinity);
+  const reflectionHighlightsRef = useRef<Group>(null);
+  const reflectionTarget = useMemo(
+    () => new WebGLCubeRenderTarget(reflectionResolution),
+    [],
+  );
+  const reflectionCamera = useMemo(
+    () => new CubeCamera(0.1, horizonRadius * 2, reflectionTarget),
+    [reflectionTarget],
+  );
+  const reflectionOrigin = useMemo(() => {
+    const waterBlocks = worldBlocks.filter(
+      (block) => block.blockId === "waterBlock",
+    );
+    if (waterBlocks.length === 0) return new Vector3(0, 2, 0);
+
+    const origin = waterBlocks.reduce((sum, block) => {
+      const [x, y, z] = toWorldPosition(block.position);
+      return sum.add(new Vector3(x, y, z));
+    }, new Vector3());
+    origin.divideScalar(waterBlocks.length);
+    origin.y += 0.65;
+    return origin;
+  }, [worldBlocks]);
+
+  useEffect(() => {
+    const previousEnvironment = scene.environment;
+    scene.environment = reflectionTarget.texture;
+    return () => {
+      if (scene.environment === reflectionTarget.texture) {
+        scene.environment = previousEnvironment;
+      }
+      reflectionTarget.dispose();
+    };
+  }, [reflectionTarget, scene]);
+
+  useFrame((state) => {
+    if (
+      state.clock.elapsedTime - lastCaptureRef.current <
+      reflectionCaptureInterval
+    ) {
+      return;
+    }
+
+    lastCaptureRef.current = state.clock.elapsedTime;
+    reflectionCamera.position.copy(reflectionOrigin);
+    reflectionCamera.updateMatrixWorld();
+    const previousShadowAutoUpdate = gl.shadowMap.autoUpdate;
+    scene.environment = null;
+    gl.shadowMap.autoUpdate = false;
+    if (reflectionHighlightsRef.current) {
+      reflectionHighlightsRef.current.visible = true;
+    }
+    try {
+      reflectionCamera.update(gl, scene);
+    } finally {
+      if (reflectionHighlightsRef.current) {
+        reflectionHighlightsRef.current.visible = false;
+      }
+      gl.shadowMap.autoUpdate = previousShadowAutoUpdate;
+      scene.environment = reflectionTarget.texture;
+    }
+  });
+
+  return (
+    <group
+      ref={reflectionHighlightsRef}
+      position={reflectionOrigin}
+      visible={false}
+    >
+      <mesh position={[0, 13, -20]} scale={[16, 2.4, 0.3]}>
+        <boxGeometry />
+        <meshBasicMaterial color="#f4fbff" toneMapped={false} />
+      </mesh>
+      <mesh position={[-15, 5, 7]} scale={[0.4, 7, 5]}>
+        <boxGeometry />
+        <meshBasicMaterial color="#d9ecf3" toneMapped={false} />
+      </mesh>
+      <mesh position={[13, 8, 10]} scale={[3.5, 5, 0.4]}>
+        <boxGeometry />
+        <meshBasicMaterial color="#ffe6bd" toneMapped={false} />
+      </mesh>
+    </group>
+  );
+}
+
+function formatGameTime(minutes: number) {
+  const hours = Math.floor(minutes / 60) % 24;
+  const mins = minutes % 60;
+  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+}
+
+function drawClockTexture(canvas: HTMLCanvasElement, minutes: number) {
+  const context = canvas.getContext("2d")!;
+  const width = canvas.width;
+  const height = canvas.height;
+  const radius = 28;
+
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "rgba(255, 255, 255, 0.76)";
+  context.strokeStyle = "rgba(23, 33, 29, 0.16)";
+  context.lineWidth = 3;
+  context.beginPath();
+  context.roundRect(3, 3, width - 6, height - 6, radius);
+  context.fill();
+  context.stroke();
+
+  context.fillStyle = "#17211d";
+  context.font =
+    "800 92px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  formatGameTime(minutes)
+    .split("")
+    .forEach((char, index) => {
+      context.fillText(char, width / 2 - 126 + index * 63, height / 2 + 1);
+    });
+}
+
+function getDayProgress(elapsedTime: number) {
+  return (elapsedTime / dayLengthSeconds + 0.25) % 1;
+}
+
+function GameClockPanel() {
+  const groupRef = useRef<Group>(null);
+  const offsetRef = useRef(new Vector3());
+  const gameTimeMinutes = useGameStore((state) => state.gameTimeMinutes);
+  const { camera, size } = useThree();
+  const panelTexture = useMemo(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 384;
+    canvas.height = 138;
+    drawClockTexture(canvas, gameTimeMinutes);
+    const texture = new CanvasTexture(canvas);
+    texture.minFilter = LinearFilter;
+    texture.magFilter = LinearFilter;
+    return texture;
+  }, []);
+
+  useEffect(() => {
+    const image = panelTexture.image as HTMLCanvasElement;
+    drawClockTexture(image, gameTimeMinutes);
+    panelTexture.needsUpdate = true;
+  }, [gameTimeMinutes, panelTexture]);
+
+  useFrame(() => {
+    if (!groupRef.current) return;
+
+    const perspectiveCamera = camera as typeof camera & { fov?: number };
+    const fov = perspectiveCamera.fov ?? 42;
+    const viewportHeight =
+      2 * Math.tan((fov * Math.PI) / 360) * clockPanelDistance;
+    const viewportWidth = viewportHeight * (size.width / size.height);
+    offsetRef.current.set(
+      viewportWidth / 2 - clockPanelSize[0] / 2 - clockPanelMargin,
+      viewportHeight / 2 - clockPanelSize[1] / 2 - clockPanelMargin,
+      -clockPanelDistance,
+    );
+    groupRef.current.position.copy(
+      camera.localToWorld(offsetRef.current.clone()),
+    );
+    groupRef.current.quaternion.copy(camera.quaternion);
+  });
+
+  return (
+    <group ref={groupRef} renderOrder={30}>
+      <mesh>
+        <planeGeometry args={clockPanelSize} />
+        <meshBasicMaterial
+          map={panelTexture}
+          transparent
+          depthTest={false}
+          depthWrite={false}
+        />
+      </mesh>
+    </group>
+  );
+}
+
+function SelectedBlockHighlight() {
+  const groupRef = useRef<Group>(null);
+  const fillMaterialRef = useRef<MeshBasicMaterial>(null);
+
+  useFrame((state) => {
+    const pulse = (Math.sin(state.clock.elapsedTime * 2.4) + 1) / 2;
+    groupRef.current?.scale.setScalar(1.014 + pulse * 0.008);
+    if (fillMaterialRef.current) {
+      fillMaterialRef.current.opacity = 0.07 + pulse * 0.035;
+    }
+  });
+
+  return (
+    <group ref={groupRef} renderOrder={20}>
+      <mesh raycast={() => null}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial
+          ref={fillMaterialRef}
+          color="#bff7df"
+          transparent
+          opacity={0.09}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh raycast={() => null} scale={1.035}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial
+          color="#75d5ad"
+          side={BackSide}
+          transparent
+          opacity={0.42}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+    </group>
+  );
+}
+
+function VoxelBlock({
+  block,
+  connections,
+}: {
+  block: WorldBlock;
+  connections: BlockConnections;
+}) {
+  const groupRef = useRef<Group>(null);
+  const initialized = useRef(false);
+  const definition = blocks[block.blockId];
+  const selectedInstanceId = useGameStore((state) => state.selectedInstanceId);
+  const selectedBuild = useGameStore((state) => state.selectedBuild);
+  const selectInstance = useGameStore((state) => state.selectInstance);
+  const placeSelectedBlock = useGameStore((state) => state.placeSelectedBlock);
+  const placeSelectedBlockOnTop = useGameStore(
+    (state) => state.placeSelectedBlockOnTop,
+  );
+  const setHoveredPlacement = useGameStore(
+    (state) => state.setHoveredPlacement,
+  );
+  const worldBlocks = useGameStore((state) => state.worldBlocks);
+  const selected = selectedInstanceId === block.instanceId;
+  const [x, y, z] = toWorldPosition(block.position);
+  const topPosition = { ...block.position, y: block.position.y + 1 };
+  const isDirt = block.blockId === "normalBlock";
+  const isGrass = block.blockId === "grassBlock";
+  const sandMaps = block.blockId === "sandBlock" ? getSandTextures() : null;
+  const dirtMaps = isDirt ? getDirtTextures() : null;
+  const isWater = block.blockId === "waterBlock";
+  const blockBounds = getBlockBounds(connections, blockGap);
+  const waterBounds = getBlockBounds(connections, blockGap);
+  const blockSize: [number, number, number] = [
+    blockBounds.maxX - blockBounds.minX,
+    blockBounds.maxY - blockBounds.minY,
+    blockBounds.maxZ - blockBounds.minZ,
+  ];
+  const blockOffset: [number, number, number] = [
+    (blockBounds.minX + blockBounds.maxX) / 2,
+    (blockBounds.minY + blockBounds.maxY) / 2,
+    (blockBounds.minZ + blockBounds.maxZ) / 2,
+  ];
+  const placesSandOnWater =
+    isWater &&
+    selectedBuild?.type === "block" &&
+    selectedBuild.id === "sandBlock";
+  const placesWaterWithGrass =
+    isGrass &&
+    selectedBuild?.type === "block" &&
+    selectedBuild.id === "waterBlock";
+  const replacesWater =
+    isWater && selectedBuild?.type === "block" && !placesSandOnWater;
+  const placementPosition =
+    replacesWater || placesWaterWithGrass ? block.position : topPosition;
+  const canStack =
+    selectedBuild?.type === "block" &&
+    canPlaceBlock(selectedBuild.id, placementPosition, worldBlocks).ok;
+  const waterMaps = useMemo(
+    () => (isWater ? cloneWaterTextures() : null),
+    [isWater],
+  );
+  const waterSideOpacity = 0.5;
+  const waterTopOpacity = 0.82;
+  const waterCornerHeights = useMemo<WaterCornerHeights>(
+    () => [1, 1, 1, 1],
+    [],
+  );
+  const waterTopGeometry = useMemo(
+    () => createWaterTopGeometry(waterCornerHeights, waterBounds),
+    [waterBounds.maxX, waterBounds.maxZ, waterBounds.minX, waterBounds.minZ, waterCornerHeights],
+  );
+  const waterSideGeometry = useMemo(
+    () => createWaterSideGeometry(waterCornerHeights, waterBounds, connections),
+    [
+      connections,
+      waterBounds.maxX,
+      waterBounds.maxZ,
+      waterBounds.minX,
+      waterBounds.minZ,
+      waterCornerHeights,
+    ],
+  );
+  const hasWaterAbove = isWater && connections.positiveY;
+
+  useEffect(
+    () => () => {
+      waterTopGeometry.dispose();
+      waterSideGeometry.dispose();
+    },
+    [waterSideGeometry, waterTopGeometry],
+  );
+
+  useEffect(
+    () => () => {
+      waterMaps?.surfaceMap.dispose();
+      waterMaps?.topNormalMap.dispose();
+      waterMaps?.sideNormalMap.dispose();
+    },
+    [waterMaps],
+  );
+
+  useEffect(() => {
+    if (!groupRef.current || initialized.current) return;
+    groupRef.current.position.set(x, y, z);
+    initialized.current = true;
+  }, [x, y, z]);
+
+  useFrame((state, delta) => {
+    if (!groupRef.current) return;
+    const speed = Math.min(delta * 12, 1);
+    groupRef.current.position.x += (x - groupRef.current.position.x) * speed;
+    groupRef.current.position.y += (y - groupRef.current.position.y) * speed;
+    groupRef.current.position.z += (z - groupRef.current.position.z) * speed;
+
+    if (waterMaps) {
+      const time = state.clock.elapsedTime;
+      const surfaceRepeat = waterMaps.surfaceMap.repeat.x;
+      const normalRepeat = waterMaps.topNormalMap.repeat.x;
+      const sideRepeat = waterMaps.sideNormalMap.repeat.x;
+      waterMaps.surfaceMap.offset.set(
+        (time * 0.006 + block.position.x * surfaceRepeat) % 1,
+        (time * 0.004 + block.position.z * surfaceRepeat) % 1,
+      );
+      waterMaps.topNormalMap.offset.set(
+        (time * -0.007 + block.position.x * normalRepeat) % 1,
+        (time * 0.011 + block.position.z * normalRepeat) % 1,
+      );
+      waterMaps.sideNormalMap.offset.set(
+        (time * -0.005 + block.position.x * sideRepeat) % 1,
+        (time * 0.008 + block.position.y * sideRepeat) % 1,
+      );
+    }
+  });
+
+  return (
+    <group
+      ref={groupRef}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (selectedBuild) {
+          placeSelectedBlockOnTop(block.instanceId);
+          return;
+        }
+        const overlappingBlocks = getBlocksAt(worldBlocks, block.position);
+        const selectedLayerIndex = overlappingBlocks.findIndex(
+          (candidate) => candidate.instanceId === selectedInstanceId,
+        );
+        const clickedLayerIndex = overlappingBlocks.findIndex(
+          (candidate) => candidate.instanceId === block.instanceId,
+        );
+        const nextLayerIndex =
+          selectedLayerIndex >= 0
+            ? (selectedLayerIndex + 1) % overlappingBlocks.length
+            : clickedLayerIndex;
+        selectInstance(
+          overlappingBlocks[nextLayerIndex]?.instanceId ?? block.instanceId,
+        );
+      }}
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        if (canStack) placeSelectedBlock(placementPosition);
+      }}
+      onPointerMove={(event) => {
+        event.stopPropagation();
+        setHoveredPlacement(placementPosition);
+      }}
+      onPointerOut={(event) => {
+        event.stopPropagation();
+        setHoveredPlacement(null);
+      }}
+    >
+      {isGrass ? (
+        <mesh name="grass-hit-volume">
+          <boxGeometry args={[1, 1, 1]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+        </mesh>
+      ) : isWater ? (
+        <>
+          <mesh geometry={waterSideGeometry} receiveShadow>
+            <meshPhysicalMaterial
+              color={definition.color}
+              emissive={definition.emissive ?? "#000000"}
+              emissiveIntensity={0.12}
+              normalMap={waterMaps?.sideNormalMap}
+              normalScale={waterSideNormalScale}
+              roughness={0.18}
+              metalness={0}
+              ior={1.333}
+              reflectivity={0.45}
+              clearcoat={0.35}
+              clearcoatRoughness={0.18}
+              envMapIntensity={0.72}
+              transparent
+              opacity={waterSideOpacity}
+              depthWrite={false}
+              side={DoubleSide}
+            />
+          </mesh>
+          {!hasWaterAbove && (
+            <mesh geometry={waterTopGeometry}>
+              <meshPhysicalMaterial
+                color={definition.topColor}
+                emissive={definition.emissive ?? "#000000"}
+                emissiveIntensity={0.1}
+                normalMap={waterMaps?.topNormalMap}
+                normalScale={waterTopNormalScale}
+                map={waterMaps?.surfaceMap}
+                roughness={0.1}
+                metalness={0}
+                ior={1.333}
+                reflectivity={0.68}
+                clearcoat={1}
+                clearcoatRoughness={0.08}
+                envMapIntensity={1.4}
+                specularIntensity={1}
+                specularColor="#dff8ff"
+                transparent
+                opacity={waterTopOpacity}
+                depthWrite={false}
+                side={DoubleSide}
+              />
+            </mesh>
+          )}
+        </>
+      ) : (
+        <>
+          <mesh castShadow receiveShadow position={blockOffset}>
+            <boxGeometry args={blockSize} />
+            <meshStandardMaterial
+              color={dirtMaps ? "#ffffff" : definition.color}
+              emissive={definition.emissive ?? "#000000"}
+              emissiveIntensity={definition.emissive ? 0.2 : 0}
+              map={dirtMaps?.dirtMap}
+              normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
+              normalScale={
+                dirtMaps
+                  ? dirtNormalScale
+                  : sandMaps
+                    ? sandNormalScale
+                    : undefined
+              }
+              roughnessMap={dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap}
+              roughness={dirtMaps ? 0.92 : sandMaps ? 0.92 : 0.78}
+              metalness={0}
+            />
+          </mesh>
+          {!connections.positiveY && (
+            <mesh
+              position={[
+                (blockBounds.minX + blockBounds.maxX) / 2,
+                blockBounds.maxY,
+                (blockBounds.minZ + blockBounds.maxZ) / 2,
+              ]}
+              rotation={[-Math.PI / 2, 0, 0]}
+            >
+              <planeGeometry args={[blockSize[0], blockSize[2]]} />
+              <meshStandardMaterial
+                color={dirtMaps ? "#ffffff" : definition.topColor}
+                emissive={definition.emissive ?? "#000000"}
+                emissiveIntensity={definition.emissive ? 0.28 : 0}
+                map={dirtMaps?.dirtMap}
+                normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
+                normalScale={
+                  dirtMaps
+                    ? dirtNormalScale
+                    : sandMaps
+                      ? sandNormalScale
+                      : undefined
+                }
+                roughnessMap={
+                  dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap
+                }
+                roughness={dirtMaps ? 0.92 : sandMaps ? 0.96 : 0.82}
+                metalness={0}
+                polygonOffset
+                polygonOffsetFactor={-1}
+                polygonOffsetUnits={-1}
+              />
+            </mesh>
+          )}
+        </>
+      )}
+      {selected && <SelectedBlockHighlight />}
+      {canStack && (
+        <mesh position={[0, 0.53, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[0.82, 0.82]} />
+          <meshBasicMaterial color="#b8ffc0" transparent opacity={0.1} />
+        </mesh>
+      )}
+    </group>
+  );
+}
+
+function PlacementPreview() {
+  const hoveredPlacement = useGameStore((state) => state.hoveredPlacement);
+  const selectedBuild = useGameStore((state) => state.selectedBuild);
+  const customBlockSets = useGameStore((state) => state.customBlockSets);
+  const inventory = useGameStore((state) => state.inventory);
+  const worldBlocks = useGameStore((state) => state.worldBlocks);
+
+  if (!hoveredPlacement || !selectedBuild) return null;
+
+  const selectedSet =
+    selectedBuild.type === "set"
+      ? customBlockSets.find((set) => set.id === selectedBuild.id)
+      : null;
+  const previewParts = selectedSet
+    ? getBlockSetPositions(selectedSet, hoveredPlacement)
+    : selectedBuild.type === "block"
+      ? [{ blockId: selectedBuild.id, position: hoveredPlacement }]
+      : [];
+  const canPlace = selectedSet
+    ? canPlaceBlockSet(selectedSet, hoveredPlacement, worldBlocks).ok &&
+      hasInventory(inventory, selectedSet.recipe)
+    : selectedBuild.type === "block" &&
+      canPlaceBlock(selectedBuild.id, hoveredPlacement, worldBlocks).ok &&
+      inventory[selectedBuild.id] > 0;
+
+  return (
+    <>
+      {previewParts.map((part) => {
+        const definition = blocks[part.blockId];
+        const [x, y, z] = toWorldPosition(part.position);
+
+        return (
+          <group
+            key={`${part.blockId}:${part.position.x}:${part.position.y}:${part.position.z}`}
+            position={[x, y, z]}
+          >
+            <mesh raycast={() => null}>
+              <boxGeometry args={[1 - blockGap, 1 - blockGap, 1 - blockGap]} />
+              <meshStandardMaterial
+                color={canPlace ? definition.topColor : "#e46363"}
+                transparent
+                opacity={0.5}
+                roughness={0.6}
+                depthWrite={false}
+              />
+            </mesh>
+            <mesh raycast={() => null}>
+              <boxGeometry args={[1.03, 1.03, 1.03]} />
+              <meshBasicMaterial
+                color={canPlace ? "#ffffff" : "#ffdfdf"}
+                transparent
+                opacity={0.45}
+                wireframe
+              />
+            </mesh>
+          </group>
+        );
+      })}
+    </>
+  );
+}
+
+function BlockWorld() {
+  const worldBlocks = useGameStore((state) => state.worldBlocks);
+  const connectionMap = useMemo(
+    () => createBlockConnectionMap(worldBlocks),
+    [worldBlocks],
+  );
+
+  return (
+    <group>
+      {worldBlocks.map((block) => (
+        <VoxelBlock
+          key={block.instanceId}
+          block={block}
+          connections={connectionMap.get(block.instanceId)!}
+        />
+      ))}
+      <FluffyGrass />
+      <PlacementPreview />
+    </group>
+  );
+}
+
+function VoxelWorldColliders() {
+  const worldBlocks = useGameStore((state) => state.worldBlocks);
+
+  return (
+    <RigidBody type="fixed" colliders={false}>
+      {worldBlocks.map((block) =>
+        !blocks[block.blockId].isSolid ? null : (
+          <CuboidCollider
+            key={block.instanceId}
+            args={[0.5, 0.5, 0.5]}
+            position={toWorldPosition(block.position)}
+            friction={0.85}
+            restitution={0}
+          />
+        ),
+      )}
+    </RigidBody>
+  );
+}
+
+function HorizonGround() {
+  const groundMaterialRef = useRef<MeshBasicMaterial>(null);
+  const rimMaterialRef = useRef<MeshBasicMaterial>(null);
+  const selectedBuild = useGameStore((state) => state.selectedBuild);
+  const placeSelectedBlock = useGameStore((state) => state.placeSelectedBlock);
+  const setHoveredPlacement = useGameStore(
+    (state) => state.setHoveredPlacement,
+  );
+  const cancelBuild = useGameStore((state) => state.cancelBuild);
+  const selectInstance = useGameStore((state) => state.selectInstance);
+  const canBuildDirt =
+    selectedBuild?.type === "block" && selectedBuild.id === "normalBlock";
+  const getPlacementPosition = (point: Vector3): GridPosition => ({
+    x: Math.floor(point.x + gridSize / 2),
+    y: 0,
+    z: Math.floor(point.z + gridSize / 2),
+  });
+
+  useFrame((state) => {
+    const progress = getDayProgress(state.clock.elapsedTime);
+    const angle = progress * Math.PI * 2 - Math.PI / 2;
+    const sunHeight = Math.sin(angle);
+    const horizonGlow = Math.max(0, 1 - Math.abs(sunHeight) * 2.2);
+    const daylight = Math.max(0, sunHeight);
+    const groundColor = new Color("#121a1f")
+      .lerp(new Color("#8fb7a1"), daylight * 0.78)
+      .lerp(new Color("#b58d62"), horizonGlow * 0.18);
+    const rimColor = new Color("#1d2730")
+      .lerp(new Color("#d2e6df"), daylight * 0.7)
+      .lerp(new Color("#f0b079"), horizonGlow * 0.38);
+
+    if (groundMaterialRef.current)
+      groundMaterialRef.current.color.copy(groundColor);
+    if (rimMaterialRef.current) {
+      rimMaterialRef.current.color.copy(rimColor);
+      rimMaterialRef.current.opacity =
+        0.2 + daylight * 0.12 + horizonGlow * 0.18;
+    }
+  });
+
+  return (
+    <group
+      position={[0, horizonY, 0]}
+      rotation={[-Math.PI / 2, 0, 0]}
+      onClick={(event) => {
+        event.stopPropagation();
+        if (canBuildDirt) {
+          placeSelectedBlock(getPlacementPosition(event.point));
+          return;
+        }
+        if (selectedBuild) {
+          cancelBuild();
+          return;
+        }
+        selectInstance(null);
+      }}
+      onPointerMove={(event) => {
+        event.stopPropagation();
+        setHoveredPlacement(
+          canBuildDirt ? getPlacementPosition(event.point) : null,
+        );
+      }}
+      onPointerOut={(event) => {
+        event.stopPropagation();
+        setHoveredPlacement(null);
+      }}
+    >
+      <mesh receiveShadow>
+        <circleGeometry args={[horizonRadius, 128]} />
+        <meshBasicMaterial ref={groundMaterialRef} color="#8fb7a1" />
+      </mesh>
+      <mesh position={[0, 0, 0.012]}>
+        <torusGeometry args={[horizonRadius, 0.045, 8, 160]} />
+        <meshBasicMaterial
+          ref={rimMaterialRef}
+          color="#d2e6df"
+          transparent
+          opacity={0.28}
+        />
+      </mesh>
+    </group>
+  );
+}
+
+function DayNightLighting() {
+  const sunRef = useRef<DirectionalLight>(null);
+  const lastSyncedMinuteRef = useRef(-1);
+  const setGameTimeMinutes = useGameStore((state) => state.setGameTimeMinutes);
+
+  useFrame((state) => {
+    const progress = getDayProgress(state.clock.elapsedTime);
+    const gameTimeMinutes = Math.floor(progress * 1440);
+    if (gameTimeMinutes !== lastSyncedMinuteRef.current) {
+      lastSyncedMinuteRef.current = gameTimeMinutes;
+      setGameTimeMinutes(gameTimeMinutes);
+    }
+
+    const angle = progress * Math.PI * 2 - Math.PI / 2;
+    const sunHeight = Math.sin(angle);
+    const horizonGlow = Math.max(0, 1 - Math.abs(sunHeight) * 2.2);
+    const daylight = Math.max(0, sunHeight);
+    const sunDistance = 9;
+    const sunX = Math.cos(angle) * sunDistance;
+    const sunY = Math.max(-1.5, sunHeight * sunDistance);
+    const sunZ = Math.sin(angle * 0.6) * 5;
+    const skyDay = new Color("#c8dfec");
+    const skySunrise = new Color("#f1b47a");
+    const skyNight = new Color("#111827");
+    const skyColor = skyNight
+      .clone()
+      .lerp(skyDay, daylight)
+      .lerp(skySunrise, horizonGlow * 0.55);
+
+    state.scene.background = skyColor;
+    state.scene.environmentIntensity =
+      0.16 + daylight * 0.94 + horizonGlow * 0.22;
+
+    if (!sunRef.current) return;
+    sunRef.current.position.set(sunX, sunY, sunZ);
+    sunRef.current.intensity = 0.12 + daylight * 1.95 + horizonGlow * 0.45;
+    sunRef.current.color.set(daylight > 0.2 ? "#fff2cf" : "#f3a35f");
+  });
+
+  return (
+    <>
+      <ambientLight intensity={0.24} />
+      <hemisphereLight args={["#dbeafe", "#3d4a42", 0.52]} />
+      <directionalLight
+        ref={sunRef}
+        position={[5, 8, 4]}
+        intensity={1.9}
+        castShadow
+      />
+      <pointLight position={[-3, 3, -2]} intensity={0.55} color="#9ec8ff" />
+    </>
+  );
+}
+
+export function GameScene() {
+  const selectedBuild = useGameStore((state) => state.selectedBuild);
+  const cancelBuild = useGameStore((state) => state.cancelBuild);
+  const selectInstance = useGameStore((state) => state.selectInstance);
+
+  return (
+    <Canvas
+      shadows
+      camera={{ position: [20, 16, 21], fov: 42 }}
+      onContextMenu={(event) => {
+        if (!selectedBuild) return;
+        event.preventDefault();
+        cancelBuild();
+      }}
+      onPointerMissed={() => {
+        if (selectedBuild) {
+          cancelBuild();
+          return;
+        }
+        selectInstance(null);
+      }}
+    >
+      <DayNightLighting />
+      <SceneReflectionEnvironment />
+      <GameClockPanel />
+      <HorizonGround />
+      <BlockWorld />
+      <Suspense fallback={null}>
+        <Physics gravity={[0, -9.81, 0]}>
+          <VoxelWorldColliders />
+        </Physics>
+      </Suspense>
+      <Sparkles
+        count={70}
+        scale={9}
+        size={1.2}
+        speed={0.2}
+        color="#ffffff"
+        opacity={0.28}
+      />
+      <OrbitControls
+        enablePan={false}
+        minDistance={1}
+        maxDistance={80}
+        maxPolarAngle={Math.PI / 2.05}
+      />
+    </Canvas>
+  );
+}
