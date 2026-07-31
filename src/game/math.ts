@@ -6,37 +6,38 @@ import type {
   InventoryState,
   WorldBlock,
 } from "./types";
-
-function getPositionKey(position: GridPosition) {
-  return `${position.x}:${position.y}:${position.z}`;
-}
-
-export function getBlocksAt(
-  worldBlocks: WorldBlock[],
-  position: GridPosition,
-) {
-  return worldBlocks.filter(
-    (block) =>
-      block.position.x === position.x &&
-      block.position.y === position.y &&
-      block.position.z === position.z,
-  );
-}
+import {
+  addBlockToWorldGrid,
+  asWorldGrid,
+  createWorldGrid,
+  getBlocksAt,
+  getPositionKey,
+  getWorldCell,
+  hasSolidLayer,
+  removeBlockFromWorldGrid,
+  type WorldSource,
+} from "./world";
+import { isInsideWorld } from "./terrain";
 
 function isLiquidBlock(block: WorldBlock | undefined) {
-  return Boolean(block && blocks[block.blockId].behavior === "liquid");
+  return Boolean(block && blocks[block.blockId].layer === "liquid");
 }
 
 function isSolidBlock(block: WorldBlock | undefined) {
-  return Boolean(block && blocks[block.blockId].isSolid);
+  return Boolean(block && blocks[block.blockId].layer === "solid");
 }
 
 export function canPlaceBlock(
   blockId: BlockId,
   position: GridPosition,
-  worldBlocks: WorldBlock[],
+  source: WorldSource,
 ) {
-  const occupants = getBlocksAt(worldBlocks, position);
+  if (!isInsideWorld(position)) {
+    return { ok: false, reason: "不能在世界边界外建造" };
+  }
+
+  const worldGrid = asWorldGrid(source);
+  const occupants = getBlocksAt(worldGrid, position);
   const placesWaterWithGrass =
     blockId === "waterBlock" &&
     occupants.length === 1 &&
@@ -62,7 +63,7 @@ export function canPlaceBlock(
       : { ok: false, reason: "只有土可以直接放在地平线上" };
   }
 
-  const supports = getBlocksAt(worldBlocks, {
+  const supports = getBlocksAt(worldGrid, {
     ...position,
     y: position.y - 1,
   });
@@ -115,20 +116,17 @@ export function getBlockSetPositions(
 export function canPlaceBlockSet(
   blockSet: BlockSetDefinition,
   anchor: GridPosition,
-  worldBlocks: WorldBlock[],
+  source: WorldSource,
 ) {
   const positions = getBlockSetPositions(blockSet, anchor);
-  const occupiedWorld = new Map<string, WorldBlock[]>();
-  worldBlocks.forEach((block) => {
-    const key = getPositionKey(block.position);
-    occupiedWorld.set(key, [...(occupiedWorld.get(key) ?? []), block]);
-  });
+  const worldGrid = asWorldGrid(source);
   const occupiedSet = new Map<string, typeof positions>();
   positions.forEach((part) => {
     const key = getPositionKey(part.position);
     occupiedSet.set(key, [...(occupiedSet.get(key) ?? []), part]);
   });
   const allFree = positions.every((part) => {
+    if (!isInsideWorld(part.position)) return false;
     const key = getPositionKey(part.position);
     const belowKey = getPositionKey({
       ...part.position,
@@ -145,14 +143,13 @@ export function canPlaceBlockSet(
         samePositionIds.has("grassBlock") &&
         samePositionIds.has("waterBlock"));
 
-    if (occupiedWorld.has(key)) return false;
+    if (getWorldCell(worldGrid, part.position)) return false;
     if (part.position.y === 0) return false;
     if (!isValidOverlap) return false;
 
-    const worldSupport = occupiedWorld.get(belowKey) ?? [];
     const setSupport = occupiedSet.get(belowKey) ?? [];
     return (
-      worldSupport.some(isSolidBlock) ||
+      hasSolidLayer(worldGrid.get(belowKey)) ||
       setSupport.some((candidate) => blocks[candidate.blockId].isSolid)
     );
   });
@@ -164,11 +161,7 @@ export function canPlaceBlockSet(
 
 export function stepGravityBlocks(worldBlocks: WorldBlock[]) {
   let moved = false;
-  const occupied = new Map<string, WorldBlock[]>();
-  worldBlocks.forEach((block) => {
-    const key = getPositionKey(block.position);
-    occupied.set(key, [...(occupied.get(key) ?? []), block]);
-  });
+  const occupied = createWorldGrid(worldBlocks);
   const displacedNonSolidIds = new Set<string>();
   const movedBlockIds = new Set<string>();
 
@@ -176,28 +169,23 @@ export function stepGravityBlocks(worldBlocks: WorldBlock[]) {
     if (blocks[block.blockId].behavior !== "gravity" || block.position.y <= 0)
       return block;
 
-    const currentKey = getPositionKey(block.position);
     const below = { ...block.position, y: block.position.y - 1 };
-    const belowKey = getPositionKey(below);
-    const belowBlocks = occupied.get(belowKey) ?? [];
+    const belowBlocks = getBlocksAt(occupied, below);
     if (belowBlocks.some(isSolidBlock)) return block;
 
     moved = true;
     movedBlockIds.add(block.instanceId);
-    const currentBlocks = (occupied.get(currentKey) ?? []).filter(
-      (candidate) => candidate.instanceId !== block.instanceId,
-    );
-    if (currentBlocks.length > 0) occupied.set(currentKey, currentBlocks);
-    else occupied.delete(currentKey);
+    removeBlockFromWorldGrid(occupied, block);
     belowBlocks.forEach((belowBlock) => {
       displacedNonSolidIds.add(belowBlock.instanceId);
+      removeBlockFromWorldGrid(occupied, belowBlock);
     });
-    occupied.set(belowKey, [block]);
-
-    return {
+    const movedBlock = {
       ...block,
       position: below,
     };
+    addBlockToWorldGrid(occupied, movedBlock);
+    return movedBlock;
   });
 
   if (displacedNonSolidIds.size > 0) {
@@ -258,11 +246,7 @@ export function getConnectedBlocks(
   anchor: WorldBlock,
   worldBlocks: WorldBlock[],
 ) {
-  const byPosition = new Map<string, WorldBlock[]>();
-  worldBlocks.forEach((block) => {
-    const key = getPositionKey(block.position);
-    byPosition.set(key, [...(byPosition.get(key) ?? []), block]);
-  });
+  const worldGrid = createWorldGrid(worldBlocks);
   const visited = new Set<string>();
   const queue = [anchor];
   const result: WorldBlock[] = [];
@@ -275,7 +259,7 @@ export function getConnectedBlocks(
     visited.add(key);
     result.push(current);
 
-    (byPosition.get(getPositionKey(current.position)) ?? []).forEach(
+    getBlocksAt(worldGrid, current.position).forEach(
       (neighbor) => {
         if (!visited.has(neighbor.instanceId)) queue.push(neighbor);
       },
@@ -316,7 +300,7 @@ export function getConnectedBlocks(
 
     neighbors.forEach((position) => {
       if (position.y === 0) return;
-      const neighborsAtPosition = byPosition.get(getPositionKey(position)) ?? [];
+      const neighborsAtPosition = getBlocksAt(worldGrid, position);
       neighborsAtPosition.forEach((neighbor) => {
         if (!visited.has(neighbor.instanceId)) queue.push(neighbor);
       });

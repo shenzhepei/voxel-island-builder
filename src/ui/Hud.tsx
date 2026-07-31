@@ -1,11 +1,13 @@
 import { Trash2 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { Canvas } from "@react-three/fiber";
 import { blockIds, blocks } from "../game/data";
-import { getBlocksAt, hasInventory } from "../game/math";
+import { hasInventory } from "../game/math";
+import { getPlacementRule } from "../game/placement";
 import { useGameStore } from "../game/store";
+import { isGeneratedBlock } from "../game/terrain";
 import type { BlockId, BlockSetDefinition } from "../game/types";
-import { getWaterState } from "../game/water";
+import { createWorldGrid, getBlocksAt } from "../game/world";
 import {
   BlockInventoryModel,
   type BlockConnections,
@@ -158,6 +160,7 @@ function BlockDetails() {
   const placeSelectedBlockOnTop = useGameStore((state) => state.placeSelectedBlockOnTop);
   const createBlockSetFromSelection = useGameStore((state) => state.createBlockSetFromSelection);
   const removeBlock = useGameStore((state) => state.removeBlock);
+  const worldGrid = useMemo(() => createWorldGrid(worldBlocks), [worldBlocks]);
   const instance = worldBlocks.find((block) => block.instanceId === selectedInstanceId);
 
   if (!instance) {
@@ -165,8 +168,7 @@ function BlockDetails() {
   }
 
   const definition = blocks[instance.blockId];
-  const waterState = getWaterState(instance);
-  const overlappingBlocks = getBlocksAt(worldBlocks, instance.position).filter(
+  const overlappingBlocks = getBlocksAt(worldGrid, instance.position).filter(
     (block) => block.instanceId !== instance.instanceId,
   );
   const selectedSet =
@@ -176,15 +178,20 @@ function BlockDetails() {
     selectedSet
       ? hasInventory(inventory, selectedSet.recipe)
       : selectedBuild?.type === "block" && inventory[selectedBuild.id] > 0;
-  const placementAction = waterState
-    ? selectedBuild?.type === "block" && selectedBuild.id === "sandBlock"
+  const placementRule =
+    selectedBuild?.type === "block"
+      ? getPlacementRule(selectedBuild.id, instance.blockId)
+      : null;
+  const placementAction =
+    placementRule === "fall" && instance.blockId === "waterBlock"
       ? "放到水面"
-      : "替换当前水格"
-    : instance.blockId === "grassBlock" &&
-        selectedBuild?.type === "block" &&
-        selectedBuild.id === "waterBlock"
-      ? "与草重叠"
-      : "放到上方";
+      : placementRule === "replace"
+        ? "替换当前水格"
+        : placementRule === "overlap"
+          ? "与草重叠"
+          : placementRule === "same"
+            ? "已有水"
+            : "放到上方";
   const placeLabel =
     selectedSet
       ? `放到上方 / ${formatRecipe(selectedSet.recipe)}`
@@ -232,7 +239,7 @@ function BlockDetails() {
           {placeLabel}
         </button>
       )}
-      {instance.position.y > 0 && (
+      {!isGeneratedBlock(instance) && instance.position.y > 0 && (
         <button className="secondary-action" onClick={createBlockSetFromSelection}>
           合成为方块集
         </button>

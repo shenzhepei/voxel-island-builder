@@ -456,6 +456,16 @@ button {
     max-height: 164px;
   }
 
+  .building-list {
+    grid-auto-columns: 50px;
+    gap: 6px;
+  }
+
+  .slot-canvas {
+    width: 42px;
+    height: 42px;
+  }
+
   .detail-panel {
     left: 14px;
     bottom: 202px;

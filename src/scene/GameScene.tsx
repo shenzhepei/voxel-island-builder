@@ -1,9 +1,7 @@
 import { OrbitControls, Sparkles } from "@react-three/drei";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, Physics, RigidBody } from "@react-three/rapier";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
-  BackSide,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
@@ -12,6 +10,7 @@ import {
   DoubleSide,
   LinearFilter,
   Matrix4,
+  MOUSE,
   MeshStandardMaterial,
   Quaternion,
   RepeatWrapping,
@@ -24,38 +23,44 @@ import type {
   DirectionalLight,
   Group,
   InstancedMesh,
-  MeshBasicMaterial,
   Texture,
 } from "three";
-import { blocks, gridSize } from "../game/data";
-import {
-  canPlaceBlock,
-  canPlaceBlockSet,
-  getBlocksAt,
-  getBlockSetPositions,
-  hasInventory,
-} from "../game/math";
+import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
+import { blockIds, blocks, worldSize } from "../game/data";
+import { canPlaceBlock } from "../game/math";
+import { getPlacementPositionForBlock } from "../game/placement";
 import { useGameStore } from "../game/store";
-import type { BlockId, GridPosition, WorldBlock } from "../game/types";
+import { chunkSize, getChunkKey, getChunkPosition } from "../game/terrain";
+import type { BlockId, WorldBlock } from "../game/types";
+import {
+  createWorldGrid,
+  getBlocksAt,
+  type WorldGrid,
+} from "../game/world";
+import { blockGap, toWorldPosition } from "./coordinates";
+import { getDayProgress, horizonRadius } from "./environment/dayNight";
+import { HorizonGround } from "./interaction/HorizonGround";
+import { PlacementPreview } from "./interaction/PlacementPreview";
+import { SelectedBlockHighlight } from "./interaction/SelectedBlockHighlight";
+import {
+  createBlockSurfaceGeometry,
+  type SurfaceKind,
+} from "./blocks/surfaceGeometry";
 
-const blockGap = 0;
 const sandNormalScale = new Vector2(0.32, 0.32);
 const dirtNormalScale = new Vector2(0.34, 0.34);
 const waterSideNormalScale = new Vector2(0.08, 0.08);
 const waterTopNormalScale = new Vector2(0.22, 0.22);
-const grassBladesPerBlock = 64;
-const grassBladeGridSize = 8;
+const grassBladesPerBlock = 16;
+const grassBladeGridSize = 4;
 const grassBladeMinHeight = 0.22;
 const grassBladeHeightRange = 0.12;
 const grassBaseY = -0.5;
-const dayLengthSeconds = 90;
 const clockPanelDistance = 5;
 const clockPanelSize: [number, number] = [0.24, 0.086];
 const clockPanelMargin = 0.06;
-const horizonRadius = 86;
-const horizonY = -1.18;
-const reflectionCaptureInterval = 1.2;
-const reflectionResolution = 64;
+const reflectionCaptureInterval = 4;
+const reflectionResolution = 32;
 
 let sandTextures: { normalMap: Texture; roughnessMap: Texture } | null = null;
 let dirtTextures: {
@@ -64,6 +69,10 @@ let dirtTextures: {
   dirtRoughnessMap: Texture;
 } | null = null;
 let waterTextures: { surfaceMap: Texture; rippleMap: Texture } | null = null;
+const structureTextures = new Map<
+  "woodBlock" | "stoneBlock",
+  { colorMap: Texture; normalMap: Texture; roughnessMap: Texture }
+>();
 
 function createNoiseTexture(kind: "normal" | "roughness") {
   const size = 96;
@@ -277,6 +286,79 @@ function getDirtTextures() {
   return dirtTextures;
 }
 
+function createStructureTextures(kind: "woodBlock" | "stoneBlock") {
+  const size = 128;
+  const seed = kind === "woodBlock" ? 907 : 1201;
+  const heights = createTileableHeightField(size, seed);
+  const color = new Uint8ClampedArray(size * size * 4);
+  const normal = new Uint8ClampedArray(size * size * 4);
+  const roughness = new Uint8ClampedArray(size * size * 4);
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const pixel = y * size + x;
+      const index = pixel * 4;
+      const height = heights[pixel] - 0.5;
+      const detail = sampleTileableTextureNoise(
+        x / size,
+        y / size,
+        kind === "woodBlock" ? 14 : 22,
+        seed + 73,
+      );
+
+      if (kind === "woodBlock") {
+        const grain = Math.sin((x / size) * Math.PI * 18 + detail * 3.2);
+        color[index] = 137 + height * 34 + grain * 12;
+        color[index + 1] = 87 + height * 25 + grain * 7;
+        color[index + 2] = 46 + height * 18 + grain * 4;
+      } else {
+        const mineral = (detail - 0.5) * 30;
+        color[index] = 118 + height * 38 + mineral;
+        color[index + 1] = 123 + height * 34 + mineral * 0.9;
+        color[index + 2] = 120 + height * 32 + mineral * 0.8;
+      }
+      color[index + 3] = 255;
+
+      const roughnessValue =
+        kind === "woodBlock"
+          ? 205 + detail * 30
+          : 220 + height * 24 + detail * 18;
+      roughness[index] = roughnessValue;
+      roughness[index + 1] = roughnessValue;
+      roughness[index + 2] = roughnessValue;
+      roughness[index + 3] = 255;
+    }
+  }
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      writeHeightNormal(
+        normal,
+        (y * size + x) * 4,
+        heights,
+        size,
+        x,
+        y,
+        kind === "woodBlock" ? 4.5 : 7,
+      );
+    }
+  }
+
+  return {
+    colorMap: createGeneratedTexture(size, color, true),
+    normalMap: createGeneratedTexture(size, normal),
+    roughnessMap: createGeneratedTexture(size, roughness),
+  };
+}
+
+function getStructureTextures(kind: "woodBlock" | "stoneBlock") {
+  const cached = structureTextures.get(kind);
+  if (cached) return cached;
+  const textures = createStructureTextures(kind);
+  structureTextures.set(kind, textures);
+  return textures;
+}
+
 function grassRandom(
   x: number,
   y: number,
@@ -411,6 +493,7 @@ transformed.z += grassSway * 0.032;`,
 function FluffyGrass() {
   const meshRef = useRef<InstancedMesh>(null);
   const worldBlocks = useGameStore((state) => state.worldBlocks);
+  const activeChunk = useGameStore((state) => state.activeChunk);
   const windUniforms = useMemo(
     () => ({ uGrassTime: { value: 0 } }),
     [],
@@ -422,9 +505,19 @@ function FluffyGrass() {
   );
   const instances = useMemo<GrassBladeInstance[]>(() => {
     const nextInstances: GrassBladeInstance[] = [];
+    const renderCenterX = (activeChunk.x + 0.5) * chunkSize;
+    const renderCenterZ = (activeChunk.z + 0.5) * chunkSize;
 
     worldBlocks.forEach((block) => {
       if (block.blockId !== "grassBlock") return;
+      if (
+        Math.hypot(
+          block.position.x - renderCenterX,
+          block.position.z - renderCenterZ,
+        ) > 42
+      ) {
+        return;
+      }
       const [blockX, blockY, blockZ] = toWorldPosition(block.position);
       for (let blade = 0; blade < grassBladesPerBlock; blade += 1) {
         const column = blade % grassBladeGridSize;
@@ -503,7 +596,7 @@ function FluffyGrass() {
     });
 
     return nextInstances;
-  }, [worldBlocks]);
+  }, [activeChunk, worldBlocks]);
 
   useLayoutEffect(() => {
     const mesh = meshRef.current;
@@ -639,23 +732,17 @@ type BlockBounds = {
   maxZ: number;
 };
 
-function positionKey(position: GridPosition) {
-  return `${position.x}:${position.y}:${position.z}`;
-}
-
-function createBlockConnectionMap(worldBlocks: WorldBlock[]) {
-  const byPosition = new Map<string, Set<BlockId>>();
-  worldBlocks.forEach((block) => {
-    const key = positionKey(block.position);
-    const blockIdsAtPosition = byPosition.get(key) ?? new Set<BlockId>();
-    blockIdsAtPosition.add(block.blockId);
-    byPosition.set(key, blockIdsAtPosition);
-  });
+function createBlockConnectionMap(
+  worldBlocks: WorldBlock[],
+  worldGrid: WorldGrid,
+) {
   const connections = new Map<string, BlockConnections>();
 
   worldBlocks.forEach((block) => {
     const isSameAt = (x: number, y: number, z: number) =>
-      byPosition.get(`${x}:${y}:${z}`)?.has(block.blockId) ?? false;
+      getBlocksAt(worldGrid, { x, y, z }).some(
+        (candidate) => candidate.blockId === block.blockId,
+      );
     const { x, y, z } = block.position;
 
     connections.set(block.instanceId, {
@@ -908,6 +995,10 @@ export function BlockInventoryModel({
   const isWater = blockId === "waterBlock";
   const dirtMaps = isDirt ? getDirtTextures() : null;
   const sandMaps = isSand ? getSandTextures() : null;
+  const structureMaps =
+    blockId === "woodBlock" || blockId === "stoneBlock"
+      ? getStructureTextures(blockId)
+      : null;
   const blockBounds = getBlockBounds(connections, blockGap);
   const waterBounds = getBlockBounds(connections, blockGap);
   const blockSize: [number, number, number] = [
@@ -1036,9 +1127,13 @@ export function BlockInventoryModel({
       <mesh position={blockOffset}>
         <boxGeometry args={blockSize} />
         <meshStandardMaterial
-          color={dirtMaps ? "#ffffff" : definition.color}
-          map={dirtMaps?.dirtMap}
-          normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
+          color={dirtMaps || structureMaps ? "#ffffff" : definition.color}
+          map={dirtMaps?.dirtMap ?? structureMaps?.colorMap}
+          normalMap={
+            dirtMaps?.dirtNormalMap ??
+            sandMaps?.normalMap ??
+            structureMaps?.normalMap
+          }
           normalScale={
             dirtMaps
               ? dirtNormalScale
@@ -1046,8 +1141,12 @@ export function BlockInventoryModel({
                 ? sandNormalScale
                 : undefined
           }
-          roughnessMap={dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap}
-          roughness={dirtMaps ? 0.92 : sandMaps ? 0.92 : 0.78}
+          roughnessMap={
+            dirtMaps?.dirtRoughnessMap ??
+            sandMaps?.roughnessMap ??
+            structureMaps?.roughnessMap
+          }
+          roughness={dirtMaps ? 0.92 : sandMaps ? 0.92 : 0.84}
           metalness={0}
         />
       </mesh>
@@ -1062,9 +1161,13 @@ export function BlockInventoryModel({
         >
           <planeGeometry args={[blockSize[0], blockSize[2]]} />
           <meshStandardMaterial
-            color={dirtMaps ? "#ffffff" : definition.topColor}
-            map={dirtMaps?.dirtMap}
-            normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
+            color={dirtMaps || structureMaps ? "#ffffff" : definition.topColor}
+            map={dirtMaps?.dirtMap ?? structureMaps?.colorMap}
+            normalMap={
+              dirtMaps?.dirtNormalMap ??
+              sandMaps?.normalMap ??
+              structureMaps?.normalMap
+            }
             normalScale={
               dirtMaps
                 ? dirtNormalScale
@@ -1073,7 +1176,9 @@ export function BlockInventoryModel({
                   : undefined
             }
             roughnessMap={
-              dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap
+              dirtMaps?.dirtRoughnessMap ??
+              sandMaps?.roughnessMap ??
+              structureMaps?.roughnessMap
             }
             roughness={dirtMaps ? 0.92 : sandMaps ? 0.96 : 0.82}
             metalness={0}
@@ -1087,18 +1192,10 @@ export function BlockInventoryModel({
   );
 }
 
-function toWorldPosition(position: GridPosition): [number, number, number] {
-  return [
-    position.x - gridSize / 2 + 0.5,
-    position.y + 0.5,
-    position.z - gridSize / 2 + 0.5,
-  ];
-}
-
 function SceneReflectionEnvironment() {
   const { gl, scene } = useThree();
   const worldBlocks = useGameStore((state) => state.worldBlocks);
-  const lastCaptureRef = useRef(-Infinity);
+  const lastCaptureRef = useRef(0);
   const reflectionHighlightsRef = useRef<Group>(null);
   const reflectionTarget = useMemo(
     () => new WebGLCubeRenderTarget(reflectionResolution),
@@ -1217,10 +1314,6 @@ function drawClockTexture(canvas: HTMLCanvasElement, minutes: number) {
     });
 }
 
-function getDayProgress(elapsedTime: number) {
-  return (elapsedTime / dayLengthSeconds + 0.25) % 1;
-}
-
 function GameClockPanel() {
   const groupRef = useRef<Group>(null);
   const offsetRef = useRef(new Vector3());
@@ -1277,42 +1370,189 @@ function GameClockPanel() {
   );
 }
 
-function SelectedBlockHighlight() {
-  const groupRef = useRef<Group>(null);
-  const fillMaterialRef = useRef<MeshBasicMaterial>(null);
+type BlockInteractionHandlers = {
+  onClick: (block: WorldBlock) => void;
+  onPointerMove: (block: WorldBlock) => void;
+  onPointerOut: () => void;
+};
+
+function MergedBlockSurface({
+  blockId,
+  surfaceBlocks,
+  worldGrid,
+  surfaceKind,
+  interactions,
+}: {
+  blockId: BlockId;
+  surfaceBlocks: readonly WorldBlock[];
+  worldGrid: WorldGrid;
+  surfaceKind: SurfaceKind;
+  interactions: BlockInteractionHandlers;
+}) {
+  const definition = blocks[blockId];
+  const isDirt = blockId === "normalBlock";
+  const isSand = blockId === "sandBlock";
+  const isWater = blockId === "waterBlock";
+  const isGrass = blockId === "grassBlock";
+  const dirtMaps = isDirt ? getDirtTextures() : null;
+  const sandMaps = isSand ? getSandTextures() : null;
+  const structureMaps =
+    blockId === "woodBlock" || blockId === "stoneBlock"
+      ? getStructureTextures(blockId)
+      : null;
+  const waterMaps = useMemo(
+    () => (isWater ? cloneWaterTextures() : null),
+    [isWater],
+  );
+  const surface = useMemo(
+    () => createBlockSurfaceGeometry(surfaceBlocks, worldGrid, surfaceKind),
+    [surfaceBlocks, surfaceKind, worldGrid],
+  );
+
+  useEffect(
+    () => () => {
+      surface.geometry.dispose();
+    },
+    [surface],
+  );
+
+  useEffect(
+    () => () => {
+      waterMaps?.surfaceMap.dispose();
+      waterMaps?.topNormalMap.dispose();
+      waterMaps?.sideNormalMap.dispose();
+    },
+    [waterMaps],
+  );
 
   useFrame((state) => {
-    const pulse = (Math.sin(state.clock.elapsedTime * 2.4) + 1) / 2;
-    groupRef.current?.scale.setScalar(1.014 + pulse * 0.008);
-    if (fillMaterialRef.current) {
-      fillMaterialRef.current.opacity = 0.07 + pulse * 0.035;
-    }
+    if (!waterMaps) return;
+    const time = state.clock.elapsedTime;
+    waterMaps.surfaceMap.offset.set(time * 0.006, time * 0.004);
+    waterMaps.topNormalMap.offset.set(time * -0.007, time * 0.011);
+    waterMaps.sideNormalMap.offset.set(time * -0.005, time * 0.008);
   });
 
+  if (surface.faceOwners.length === 0) return null;
+
+  const resolveOwner = (faceIndex: number | null | undefined) =>
+    faceIndex == null
+      ? null
+      : surface.faceOwners[Math.floor(faceIndex / 2)] ?? null;
+
   return (
-    <group ref={groupRef} renderOrder={20}>
-      <mesh raycast={() => null}>
-        <boxGeometry args={[1, 1, 1]} />
+    <mesh
+      geometry={surface.geometry}
+      castShadow={!isWater && !isGrass}
+      receiveShadow={!isGrass}
+      renderOrder={isWater ? 4 : 0}
+      onClick={(event) => {
+        event.stopPropagation();
+        const owner = resolveOwner(event.faceIndex);
+        if (owner) interactions.onClick(owner);
+      }}
+      onPointerMove={(event) => {
+        event.stopPropagation();
+        const owner = resolveOwner(event.faceIndex);
+        if (owner) interactions.onPointerMove(owner);
+      }}
+      onPointerOut={(event) => {
+        event.stopPropagation();
+        interactions.onPointerOut();
+      }}
+    >
+      {isGrass ? (
         <meshBasicMaterial
-          ref={fillMaterialRef}
-          color="#bff7df"
           transparent
-          opacity={0.09}
+          opacity={0}
           depthWrite={false}
-          toneMapped={false}
+          colorWrite={false}
         />
-      </mesh>
-      <mesh raycast={() => null} scale={1.035}>
-        <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial
-          color="#75d5ad"
-          side={BackSide}
-          transparent
-          opacity={0.42}
-          depthWrite={false}
-          toneMapped={false}
+      ) : isWater ? (
+        surfaceKind === "top" ? (
+          <meshPhysicalMaterial
+            color={definition.topColor}
+            emissive={definition.emissive ?? "#000000"}
+            emissiveIntensity={0.1}
+            normalMap={waterMaps?.topNormalMap}
+            normalScale={waterTopNormalScale}
+            map={waterMaps?.surfaceMap}
+            roughness={0.1}
+            metalness={0}
+            ior={1.333}
+            reflectivity={0.68}
+            clearcoat={1}
+            clearcoatRoughness={0.08}
+            envMapIntensity={1.4}
+            transparent
+            opacity={0.82}
+            depthWrite={false}
+            side={DoubleSide}
+          />
+        ) : (
+          <meshPhysicalMaterial
+            color={definition.color}
+            emissive={definition.emissive ?? "#000000"}
+            emissiveIntensity={0.12}
+            normalMap={waterMaps?.sideNormalMap}
+            normalScale={waterSideNormalScale}
+            roughness={0.18}
+            metalness={0}
+            ior={1.333}
+            reflectivity={0.45}
+            clearcoat={0.35}
+            clearcoatRoughness={0.18}
+            envMapIntensity={0.72}
+            transparent
+            opacity={0.5}
+            depthWrite={false}
+            side={DoubleSide}
+          />
+        )
+      ) : (
+        <meshStandardMaterial
+          color={
+            dirtMaps || structureMaps
+              ? "#ffffff"
+              : surfaceKind === "top"
+                ? definition.topColor
+                : definition.color
+          }
+          map={dirtMaps?.dirtMap ?? structureMaps?.colorMap}
+          normalMap={
+            dirtMaps?.dirtNormalMap ??
+            sandMaps?.normalMap ??
+            structureMaps?.normalMap
+          }
+          normalScale={
+            dirtMaps ? dirtNormalScale : sandMaps ? sandNormalScale : undefined
+          }
+          roughnessMap={
+            dirtMaps?.dirtRoughnessMap ??
+            sandMaps?.roughnessMap ??
+            structureMaps?.roughnessMap
+          }
+          roughness={dirtMaps ? 0.92 : sandMaps ? 0.95 : 0.84}
+          metalness={0}
         />
-      </mesh>
+      )}
+    </mesh>
+  );
+}
+
+function SelectedBlockOverlay() {
+  const selectedInstanceId = useGameStore((state) => state.selectedInstanceId);
+  const selected = useGameStore((state) =>
+    state.worldBlocks.find(
+      (block) => block.instanceId === state.selectedInstanceId,
+    ),
+  );
+
+  if (!selectedInstanceId || !selected) return null;
+
+  return (
+    <group position={toWorldPosition(selected.position)}>
+      <SelectedBlockHighlight />
     </group>
   );
 }
@@ -1320,9 +1560,11 @@ function SelectedBlockHighlight() {
 function VoxelBlock({
   block,
   connections,
+  worldGrid,
 }: {
   block: WorldBlock;
   connections: BlockConnections;
+  worldGrid: WorldGrid;
 }) {
   const groupRef = useRef<Group>(null);
   const initialized = useRef(false);
@@ -1337,8 +1579,6 @@ function VoxelBlock({
   const setHoveredPlacement = useGameStore(
     (state) => state.setHoveredPlacement,
   );
-  const worldBlocks = useGameStore((state) => state.worldBlocks);
-  const selected = selectedInstanceId === block.instanceId;
   const [x, y, z] = toWorldPosition(block.position);
   const topPosition = { ...block.position, y: block.position.y + 1 };
   const isDirt = block.blockId === "normalBlock";
@@ -1358,21 +1598,13 @@ function VoxelBlock({
     (blockBounds.minY + blockBounds.maxY) / 2,
     (blockBounds.minZ + blockBounds.maxZ) / 2,
   ];
-  const placesSandOnWater =
-    isWater &&
-    selectedBuild?.type === "block" &&
-    selectedBuild.id === "sandBlock";
-  const placesWaterWithGrass =
-    isGrass &&
-    selectedBuild?.type === "block" &&
-    selectedBuild.id === "waterBlock";
-  const replacesWater =
-    isWater && selectedBuild?.type === "block" && !placesSandOnWater;
   const placementPosition =
-    replacesWater || placesWaterWithGrass ? block.position : topPosition;
+    selectedBuild?.type === "block"
+      ? getPlacementPositionForBlock(selectedBuild.id, block).position
+      : topPosition;
   const canStack =
     selectedBuild?.type === "block" &&
-    canPlaceBlock(selectedBuild.id, placementPosition, worldBlocks).ok;
+    canPlaceBlock(selectedBuild.id, placementPosition, worldGrid).ok;
   const waterMaps = useMemo(
     () => (isWater ? cloneWaterTextures() : null),
     [isWater],
@@ -1459,7 +1691,7 @@ function VoxelBlock({
           placeSelectedBlockOnTop(block.instanceId);
           return;
         }
-        const overlappingBlocks = getBlocksAt(worldBlocks, block.position);
+        const overlappingBlocks = getBlocksAt(worldGrid, block.position);
         const selectedLayerIndex = overlappingBlocks.findIndex(
           (candidate) => candidate.instanceId === selectedInstanceId,
         );
@@ -1598,7 +1830,6 @@ function VoxelBlock({
           )}
         </>
       )}
-      {selected && <SelectedBlockHighlight />}
       {canStack && (
         <mesh position={[0, 0.53, 0]} rotation={[-Math.PI / 2, 0, 0]}>
           <planeGeometry args={[0.82, 0.82]} />
@@ -1609,181 +1840,142 @@ function VoxelBlock({
   );
 }
 
-function PlacementPreview() {
-  const hoveredPlacement = useGameStore((state) => state.hoveredPlacement);
-  const selectedBuild = useGameStore((state) => state.selectedBuild);
-  const customBlockSets = useGameStore((state) => state.customBlockSets);
-  const inventory = useGameStore((state) => state.inventory);
-  const worldBlocks = useGameStore((state) => state.worldBlocks);
-
-  if (!hoveredPlacement || !selectedBuild) return null;
-
-  const selectedSet =
-    selectedBuild.type === "set"
-      ? customBlockSets.find((set) => set.id === selectedBuild.id)
-      : null;
-  const previewParts = selectedSet
-    ? getBlockSetPositions(selectedSet, hoveredPlacement)
-    : selectedBuild.type === "block"
-      ? [{ blockId: selectedBuild.id, position: hoveredPlacement }]
-      : [];
-  const canPlace = selectedSet
-    ? canPlaceBlockSet(selectedSet, hoveredPlacement, worldBlocks).ok &&
-      hasInventory(inventory, selectedSet.recipe)
-    : selectedBuild.type === "block" &&
-      canPlaceBlock(selectedBuild.id, hoveredPlacement, worldBlocks).ok &&
-      inventory[selectedBuild.id] > 0;
-
-  return (
-    <>
-      {previewParts.map((part) => {
-        const definition = blocks[part.blockId];
-        const [x, y, z] = toWorldPosition(part.position);
-
-        return (
-          <group
-            key={`${part.blockId}:${part.position.x}:${part.position.y}:${part.position.z}`}
-            position={[x, y, z]}
-          >
-            <mesh raycast={() => null}>
-              <boxGeometry args={[1 - blockGap, 1 - blockGap, 1 - blockGap]} />
-              <meshStandardMaterial
-                color={canPlace ? definition.topColor : "#e46363"}
-                transparent
-                opacity={0.5}
-                roughness={0.6}
-                depthWrite={false}
-              />
-            </mesh>
-          </group>
-        );
-      })}
-    </>
-  );
-}
-
 function BlockWorld() {
   const worldBlocks = useGameStore((state) => state.worldBlocks);
-  const connectionMap = useMemo(
-    () => createBlockConnectionMap(worldBlocks),
+  const selectedBuild = useGameStore((state) => state.selectedBuild);
+  const selectedInstanceId = useGameStore((state) => state.selectedInstanceId);
+  const selectInstance = useGameStore((state) => state.selectInstance);
+  const placeSelectedBlockOnTop = useGameStore(
+    (state) => state.placeSelectedBlockOnTop,
+  );
+  const setHoveredPlacement = useGameStore(
+    (state) => state.setHoveredPlacement,
+  );
+  const worldGrid = useMemo(() => createWorldGrid(worldBlocks), [worldBlocks]);
+  const blockGroups = useMemo(
+    () =>
+      worldBlocks.reduce<Record<BlockId, WorldBlock[]>>(
+        (groups, block) => {
+          groups[block.blockId].push(block);
+          return groups;
+        },
+        blockIds.reduce<Record<BlockId, WorldBlock[]>>(
+          (groups, blockId) => {
+            groups[blockId] = [];
+            return groups;
+          },
+          {} as Record<BlockId, WorldBlock[]>,
+        ),
+      ),
     [worldBlocks],
   );
+  const fallingSand = blockGroups.sandBlock.filter(
+    (block) => block.state?.kind === "gravity" && block.state.falling,
+  );
+  const stableGroups = useMemo(
+    () => ({
+      ...blockGroups,
+      sandBlock: blockGroups.sandBlock.filter(
+        (block) =>
+          block.state?.kind !== "gravity" || block.state.falling === false,
+      ),
+    }),
+    [blockGroups],
+  );
+  const connectionMap = useMemo(
+    () => createBlockConnectionMap(fallingSand, worldGrid),
+    [fallingSand, worldGrid],
+  );
+  const interactions: BlockInteractionHandlers = {
+    onClick: (block) => {
+      if (selectedBuild) {
+        placeSelectedBlockOnTop(block.instanceId);
+        return;
+      }
+
+      const overlappingBlocks = getBlocksAt(worldGrid, block.position);
+      const selectedLayerIndex = overlappingBlocks.findIndex(
+        (candidate) => candidate.instanceId === selectedInstanceId,
+      );
+      const clickedLayerIndex = overlappingBlocks.findIndex(
+        (candidate) => candidate.instanceId === block.instanceId,
+      );
+      const nextLayerIndex =
+        selectedLayerIndex >= 0
+          ? (selectedLayerIndex + 1) % overlappingBlocks.length
+          : clickedLayerIndex;
+      selectInstance(
+        overlappingBlocks[nextLayerIndex]?.instanceId ?? block.instanceId,
+      );
+    },
+    onPointerMove: (block) => {
+      const position =
+        selectedBuild?.type === "block"
+          ? getPlacementPositionForBlock(selectedBuild.id, block).position
+          : { ...block.position, y: block.position.y + 1 };
+      setHoveredPlacement(position);
+    },
+    onPointerOut: () => setHoveredPlacement(null),
+  };
+  const solidSurfaceIds: BlockId[] = [
+    "normalBlock",
+    "sandBlock",
+    "woodBlock",
+    "stoneBlock",
+  ];
 
   return (
     <group>
-      {worldBlocks.map((block) => (
+      {solidSurfaceIds.map((blockId) => (
+        <Fragment key={blockId}>
+          <MergedBlockSurface
+            blockId={blockId}
+            surfaceBlocks={stableGroups[blockId]}
+            worldGrid={worldGrid}
+            surfaceKind="side"
+            interactions={interactions}
+          />
+          <MergedBlockSurface
+            blockId={blockId}
+            surfaceBlocks={stableGroups[blockId]}
+            worldGrid={worldGrid}
+            surfaceKind="top"
+            interactions={interactions}
+          />
+        </Fragment>
+      ))}
+      <MergedBlockSurface
+        blockId="grassBlock"
+        surfaceBlocks={stableGroups.grassBlock}
+        worldGrid={worldGrid}
+        surfaceKind="all"
+        interactions={interactions}
+      />
+      <MergedBlockSurface
+        blockId="waterBlock"
+        surfaceBlocks={stableGroups.waterBlock}
+        worldGrid={worldGrid}
+        surfaceKind="side"
+        interactions={interactions}
+      />
+      <MergedBlockSurface
+        blockId="waterBlock"
+        surfaceBlocks={stableGroups.waterBlock}
+        worldGrid={worldGrid}
+        surfaceKind="top"
+        interactions={interactions}
+      />
+      {fallingSand.map((block) => (
         <VoxelBlock
           key={block.instanceId}
           block={block}
           connections={connectionMap.get(block.instanceId)!}
+          worldGrid={worldGrid}
         />
       ))}
       <FluffyGrass />
+      <SelectedBlockOverlay />
       <PlacementPreview />
-    </group>
-  );
-}
-
-function VoxelWorldColliders() {
-  const worldBlocks = useGameStore((state) => state.worldBlocks);
-
-  return (
-    <RigidBody type="fixed" colliders={false}>
-      {worldBlocks.map((block) =>
-        !blocks[block.blockId].isSolid ? null : (
-          <CuboidCollider
-            key={block.instanceId}
-            args={[0.5, 0.5, 0.5]}
-            position={toWorldPosition(block.position)}
-            friction={0.85}
-            restitution={0}
-          />
-        ),
-      )}
-    </RigidBody>
-  );
-}
-
-function HorizonGround() {
-  const groundMaterialRef = useRef<MeshBasicMaterial>(null);
-  const rimMaterialRef = useRef<MeshBasicMaterial>(null);
-  const selectedBuild = useGameStore((state) => state.selectedBuild);
-  const placeSelectedBlock = useGameStore((state) => state.placeSelectedBlock);
-  const setHoveredPlacement = useGameStore(
-    (state) => state.setHoveredPlacement,
-  );
-  const cancelBuild = useGameStore((state) => state.cancelBuild);
-  const selectInstance = useGameStore((state) => state.selectInstance);
-  const canBuildDirt =
-    selectedBuild?.type === "block" && selectedBuild.id === "normalBlock";
-  const getPlacementPosition = (point: Vector3): GridPosition => ({
-    x: Math.floor(point.x + gridSize / 2),
-    y: 0,
-    z: Math.floor(point.z + gridSize / 2),
-  });
-
-  useFrame((state) => {
-    const progress = getDayProgress(state.clock.elapsedTime);
-    const angle = progress * Math.PI * 2 - Math.PI / 2;
-    const sunHeight = Math.sin(angle);
-    const horizonGlow = Math.max(0, 1 - Math.abs(sunHeight) * 2.2);
-    const daylight = Math.max(0, sunHeight);
-    const groundColor = new Color("#121a1f")
-      .lerp(new Color("#8fb7a1"), daylight * 0.78)
-      .lerp(new Color("#b58d62"), horizonGlow * 0.18);
-    const rimColor = new Color("#1d2730")
-      .lerp(new Color("#d2e6df"), daylight * 0.7)
-      .lerp(new Color("#f0b079"), horizonGlow * 0.38);
-
-    if (groundMaterialRef.current)
-      groundMaterialRef.current.color.copy(groundColor);
-    if (rimMaterialRef.current) {
-      rimMaterialRef.current.color.copy(rimColor);
-      rimMaterialRef.current.opacity =
-        0.2 + daylight * 0.12 + horizonGlow * 0.18;
-    }
-  });
-
-  return (
-    <group
-      position={[0, horizonY, 0]}
-      rotation={[-Math.PI / 2, 0, 0]}
-      onClick={(event) => {
-        event.stopPropagation();
-        if (canBuildDirt) {
-          placeSelectedBlock(getPlacementPosition(event.point));
-          return;
-        }
-        if (selectedBuild) {
-          cancelBuild();
-          return;
-        }
-        selectInstance(null);
-      }}
-      onPointerMove={(event) => {
-        event.stopPropagation();
-        setHoveredPlacement(
-          canBuildDirt ? getPlacementPosition(event.point) : null,
-        );
-      }}
-      onPointerOut={(event) => {
-        event.stopPropagation();
-        setHoveredPlacement(null);
-      }}
-    >
-      <mesh receiveShadow>
-        <circleGeometry args={[horizonRadius, 128]} />
-        <meshBasicMaterial ref={groundMaterialRef} color="#8fb7a1" />
-      </mesh>
-      <mesh position={[0, 0, 0.012]}>
-        <torusGeometry args={[horizonRadius, 0.045, 8, 160]} />
-        <meshBasicMaterial
-          ref={rimMaterialRef}
-          color="#d2e6df"
-          transparent
-          opacity={0.28}
-        />
-      </mesh>
     </group>
   );
 }
@@ -1842,6 +2034,59 @@ function DayNightLighting() {
   );
 }
 
+function WorldCameraControls() {
+  const controlsRef = useRef<OrbitControlsImpl>(null);
+  const lastChunkKeyRef = useRef("");
+  const setViewportCenter = useGameStore((state) => state.setViewportCenter);
+  const { camera } = useThree();
+  const worldLimit = worldSize / 2 - 2;
+
+  useFrame(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+
+    const target = controls.target;
+    const clampedX = Math.max(-worldLimit, Math.min(worldLimit, target.x));
+    const clampedZ = Math.max(-worldLimit, Math.min(worldLimit, target.z));
+    if (clampedX !== target.x || clampedZ !== target.z) {
+      camera.position.x += clampedX - target.x;
+      camera.position.z += clampedZ - target.z;
+      target.x = clampedX;
+      target.z = clampedZ;
+      controls.update();
+    }
+
+    const gridPosition = {
+      x: Math.max(0, Math.min(worldSize - 1, Math.floor(target.x + worldSize / 2))),
+      z: Math.max(0, Math.min(worldSize - 1, Math.floor(target.z + worldSize / 2))),
+    };
+    const chunkKey = getChunkKey(getChunkPosition(gridPosition));
+    if (chunkKey === lastChunkKeyRef.current) return;
+    lastChunkKeyRef.current = chunkKey;
+    setViewportCenter(gridPosition);
+  });
+
+  return (
+    <OrbitControls
+      ref={controlsRef}
+      target={[3, 2, -2]}
+      enablePan
+      enableDamping
+      dampingFactor={0.08}
+      screenSpacePanning={false}
+      minDistance={10}
+      maxDistance={110}
+      minPolarAngle={0.18}
+      maxPolarAngle={Math.PI / 2.08}
+      mouseButtons={{
+        LEFT: MOUSE.ROTATE,
+        MIDDLE: MOUSE.PAN,
+        RIGHT: MOUSE.PAN,
+      }}
+    />
+  );
+}
+
 export function GameScene() {
   const selectedBuild = useGameStore((state) => state.selectedBuild);
   const cancelBuild = useGameStore((state) => state.cancelBuild);
@@ -1850,7 +2095,8 @@ export function GameScene() {
   return (
     <Canvas
       shadows
-      camera={{ position: [20, 16, 21], fov: 42 }}
+      dpr={[1, 1.5]}
+      camera={{ position: [38, 30, 42], fov: 42 }}
       onContextMenu={(event) => {
         if (!selectedBuild) return;
         event.preventDefault();
@@ -1869,25 +2115,15 @@ export function GameScene() {
       <GameClockPanel />
       <HorizonGround />
       <BlockWorld />
-      <Suspense fallback={null}>
-        <Physics gravity={[0, -9.81, 0]}>
-          <VoxelWorldColliders />
-        </Physics>
-      </Suspense>
       <Sparkles
         count={70}
-        scale={9}
+        scale={120}
         size={1.2}
         speed={0.2}
         color="#ffffff"
         opacity={0.28}
       />
-      <OrbitControls
-        enablePan={false}
-        minDistance={1}
-        maxDistance={80}
-        maxPolarAngle={Math.PI / 2.05}
-      />
+      <WorldCameraControls />
     </Canvas>
   );
 }

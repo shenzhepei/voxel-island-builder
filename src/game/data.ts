@@ -1,6 +1,7 @@
-import type { BlockDefinition, BlockId, InventoryState, WorldBlock } from "./types";
+import type { BlockDefinition, BlockId, InventoryState } from "./types";
 
-export const gridSize = 8;
+export const worldSize = 1000;
+export const gridSize = worldSize;
 
 export const blocks: Record<BlockId, BlockDefinition> = {
   normalBlock: {
@@ -11,6 +12,7 @@ export const blocks: Record<BlockId, BlockDefinition> = {
     color: "#6f5a3c",
     topColor: "#796143",
     behavior: "static",
+    layer: "solid",
     isSolid: true,
     surfaceCoverage: { type: "full" },
   },
@@ -22,6 +24,7 @@ export const blocks: Record<BlockId, BlockDefinition> = {
     color: "#638f49",
     topColor: "#8db871",
     behavior: "static",
+    layer: "decoration",
     isSolid: false,
     surfaceCoverage: { type: "none" },
   },
@@ -33,6 +36,7 @@ export const blocks: Record<BlockId, BlockDefinition> = {
     color: "#bda866",
     topColor: "#d8c37a",
     behavior: "gravity",
+    layer: "solid",
     isSolid: true,
     surfaceCoverage: { type: "full" },
   },
@@ -45,8 +49,33 @@ export const blocks: Record<BlockId, BlockDefinition> = {
     topColor: "#58c4dd",
     emissive: "#0b6b91",
     behavior: "liquid",
+    layer: "liquid",
     isSolid: false,
     surfaceCoverage: { type: "none" },
+  },
+  woodBlock: {
+    id: "woodBlock",
+    name: "木头",
+    category: "普通",
+    description: "带有木纹的静态结构方块，适合搭建墙体和屋顶。",
+    color: "#8b5a32",
+    topColor: "#b37a45",
+    behavior: "static",
+    layer: "solid",
+    isSolid: true,
+    surfaceCoverage: { type: "full" },
+  },
+  stoneBlock: {
+    id: "stoneBlock",
+    name: "石头",
+    category: "普通",
+    description: "坚固的静态结构方块，适合地基、道路和山体。",
+    color: "#737875",
+    topColor: "#949a96",
+    behavior: "static",
+    layer: "solid",
+    isSolid: true,
+    surfaceCoverage: { type: "full" },
   },
 };
 
@@ -55,6 +84,8 @@ export const blockIds: BlockId[] = [
   "grassBlock",
   "sandBlock",
   "waterBlock",
+  "woodBlock",
+  "stoneBlock",
 ];
 
 export const initialInventory: InventoryState = {
@@ -62,15 +93,6 @@ export const initialInventory: InventoryState = {
   grassBlock: 64,
   sandBlock: 36,
   waterBlock: 24,
+  woodBlock: 96,
+  stoneBlock: 128,
 };
-
-export const initialWorldBlocks: WorldBlock[] = Array.from({ length: gridSize * gridSize }, (_, index) => {
-  const x = index % gridSize;
-  const z = Math.floor(index / gridSize);
-
-  return {
-    instanceId: `ground-${x}-${z}`,
-    blockId: "normalBlock",
-    position: { x, y: 0, z },
-  };
-});

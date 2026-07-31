@@ -4,7 +4,9 @@ export type BlockId =
   | "normalBlock"
   | "grassBlock"
   | "sandBlock"
-  | "waterBlock";
+  | "waterBlock"
+  | "woodBlock"
+  | "stoneBlock";
 
 export type BlockSetId = string;
 
@@ -22,6 +24,8 @@ export type GridPosition = {
 export type InventoryState = Record<BlockId, number>;
 
 export type BlockBehavior = "static" | "gravity" | "liquid";
+
+export type BlockLayer = "solid" | "liquid" | "decoration";
 
 export type SurfaceCoverageDefinition =
   | { type: "none" }
@@ -54,6 +58,7 @@ export type BlockDefinition = {
   topColor: string;
   emissive?: string;
   behavior: BlockBehavior;
+  layer: BlockLayer;
   isSolid: boolean;
   surfaceCoverage: SurfaceCoverageDefinition;
 };
