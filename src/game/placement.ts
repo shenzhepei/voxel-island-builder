@@ -15,18 +15,23 @@ export function getPlacementRule(
   target: PlacementTarget,
 ): PlacementRule {
   if (target === "horizon") {
-    return blockId === "normalBlock" ? "ground" : "blocked";
+    return blockId === "normalBlock" || blockId === "stoneBlock"
+      ? "ground"
+      : "blocked";
   }
 
   if (target === "grassBlock") {
     if (blockId === "waterBlock") return "overlap";
-    if (blockId === "sandBlock") return "fall";
+    if (blockId === "sandBlock") return "replace";
+    if (blockId === "normalBlock") return "replace";
+    if (blockId === "stoneBlock") return "replace";
     return "blocked";
   }
 
   if (target === "waterBlock") {
     if (blockId === "waterBlock") return "same";
     if (blockId === "sandBlock") return "fall";
+    if (blockId === "grassBlock") return "overlap";
     return "replace";
   }
 

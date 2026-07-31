@@ -186,7 +186,7 @@ function BlockDetails() {
     placementRule === "fall" && instance.blockId === "waterBlock"
       ? "放到水面"
       : placementRule === "replace"
-        ? "替换当前水格"
+        ? `替换当前${definition.name}格`
         : placementRule === "overlap"
           ? "与草重叠"
           : placementRule === "same"

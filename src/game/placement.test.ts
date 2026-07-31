@@ -10,17 +10,17 @@ type PlacementCase = {
 
 const placementCases: PlacementCase[] = [
   { blockId: "normalBlock", target: "normalBlock", expected: "stack" },
-  { blockId: "normalBlock", target: "grassBlock", expected: "blocked" },
+  { blockId: "normalBlock", target: "grassBlock", expected: "replace" },
   { blockId: "normalBlock", target: "sandBlock", expected: "stack" },
   { blockId: "normalBlock", target: "waterBlock", expected: "replace" },
   { blockId: "normalBlock", target: "horizon", expected: "ground" },
   { blockId: "grassBlock", target: "normalBlock", expected: "stack" },
   { blockId: "grassBlock", target: "grassBlock", expected: "blocked" },
   { blockId: "grassBlock", target: "sandBlock", expected: "stack" },
-  { blockId: "grassBlock", target: "waterBlock", expected: "replace" },
+  { blockId: "grassBlock", target: "waterBlock", expected: "overlap" },
   { blockId: "grassBlock", target: "horizon", expected: "blocked" },
   { blockId: "sandBlock", target: "normalBlock", expected: "stack" },
-  { blockId: "sandBlock", target: "grassBlock", expected: "fall" },
+  { blockId: "sandBlock", target: "grassBlock", expected: "replace" },
   { blockId: "sandBlock", target: "sandBlock", expected: "stack" },
   { blockId: "sandBlock", target: "waterBlock", expected: "fall" },
   { blockId: "sandBlock", target: "horizon", expected: "blocked" },
@@ -37,12 +37,12 @@ const placementCases: PlacementCase[] = [
   { blockId: "woodBlock", target: "stoneBlock", expected: "stack" },
   { blockId: "woodBlock", target: "horizon", expected: "blocked" },
   { blockId: "stoneBlock", target: "normalBlock", expected: "stack" },
-  { blockId: "stoneBlock", target: "grassBlock", expected: "blocked" },
+  { blockId: "stoneBlock", target: "grassBlock", expected: "replace" },
   { blockId: "stoneBlock", target: "sandBlock", expected: "stack" },
   { blockId: "stoneBlock", target: "waterBlock", expected: "replace" },
   { blockId: "stoneBlock", target: "woodBlock", expected: "stack" },
   { blockId: "stoneBlock", target: "stoneBlock", expected: "stack" },
-  { blockId: "stoneBlock", target: "horizon", expected: "blocked" },
+  { blockId: "stoneBlock", target: "horizon", expected: "ground" },
 ];
 
 const extraSolidTargets: PlacementTarget[] = ["woodBlock", "stoneBlock"];

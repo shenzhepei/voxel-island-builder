@@ -18,6 +18,7 @@ import {
   type WorldSource,
 } from "./world";
 import { isInsideWorld } from "./terrain";
+import { getPlacementRule } from "./placement";
 
 function isLiquidBlock(block: WorldBlock | undefined) {
   return Boolean(block && blocks[block.blockId].layer === "liquid");
@@ -38,14 +39,28 @@ export function canPlaceBlock(
 
   const worldGrid = asWorldGrid(source);
   const occupants = getBlocksAt(worldGrid, position);
-  const placesWaterWithGrass =
-    blockId === "waterBlock" &&
+  const canOverlapOccupant =
     occupants.length === 1 &&
-    occupants[0].blockId === "grassBlock";
-  const canReplaceLiquid =
-    occupants.length > 0 && occupants.every(isLiquidBlock);
+    getPlacementRule(blockId, occupants[0].blockId) === "overlap";
+  const canReplaceOccupants =
+    occupants.length > 0 &&
+    occupants.every(
+      (occupant) => getPlacementRule(blockId, occupant.blockId) === "replace",
+    );
+  const canFallThroughOccupants =
+    blocks[blockId].behavior === "gravity" &&
+    occupants.length > 0 &&
+    occupants.every((occupant) => {
+      const rule = getPlacementRule(blockId, occupant.blockId);
+      return rule === "replace" || rule === "fall";
+    });
 
-  if (occupants.length > 0 && !placesWaterWithGrass && !canReplaceLiquid) {
+  if (
+    occupants.length > 0 &&
+    !canOverlapOccupant &&
+    !canReplaceOccupants &&
+    !canFallThroughOccupants
+  ) {
     return { ok: false, reason: "这个位置已经有方块" };
   }
 
@@ -58,9 +73,9 @@ export function canPlaceBlock(
   }
 
   if (position.y === 0) {
-    return blockId === "normalBlock"
-      ? { ok: true, reason: "土可以直接放在地平线上" }
-      : { ok: false, reason: "只有土可以直接放在地平线上" };
+    return getPlacementRule(blockId, "horizon") === "ground"
+      ? { ok: true, reason: "土和石头可以直接放在地平线上" }
+      : { ok: false, reason: "只有土和石头可以直接放在地平线上" };
   }
 
   const supports = getBlocksAt(worldGrid, {

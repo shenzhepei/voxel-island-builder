@@ -11,7 +11,10 @@ import {
   hasInventory,
   stepGravityBlocks,
 } from "./math";
-import { getPlacementPositionForBlock } from "./placement";
+import {
+  getPlacementPositionForBlock,
+  getPlacementRule,
+} from "./placement";
 import {
   generateActiveWorld,
   getChunkPosition,
@@ -324,13 +327,19 @@ export const useGameStore = create<GameStore>()(
           const occupiedWaterState = getWaterState(occupiedWater);
           if (occupiedWaterState?.source && isWater) return;
 
-          const canDisplaceWater = occupiedWaterState !== null && !isWater;
-          const placementWorld = canDisplaceWater
+          const displacedIds = new Set(
+            occupiedBlocks
+              .filter(
+                (block) => getPlacementRule(blockId, block.blockId) === "replace",
+              )
+              .map((block) => block.instanceId),
+          );
+          const placementWorld = displacedIds.size > 0
             ? state.worldBlocks.filter(
-                (block) => block.instanceId !== occupiedWater?.instanceId,
+                (block) => !displacedIds.has(block.instanceId),
               )
             : state.worldBlocks;
-          const placementGrid = canDisplaceWater
+          const placementGrid = displacedIds.size > 0
             ? createWorldGrid(placementWorld)
             : worldGrid;
           const dropStart = isSand

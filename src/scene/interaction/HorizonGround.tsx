@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { Color, Vector3 } from "three";
 import type { MeshBasicMaterial } from "three";
 import { gridSize } from "../../game/data";
+import { getPlacementRule } from "../../game/placement";
 import { useGameStore } from "../../game/store";
 import type { GridPosition } from "../../game/types";
 import {
@@ -21,8 +22,9 @@ export function HorizonGround() {
   );
   const cancelBuild = useGameStore((state) => state.cancelBuild);
   const selectInstance = useGameStore((state) => state.selectInstance);
-  const canBuildDirt =
-    selectedBuild?.type === "block" && selectedBuild.id === "normalBlock";
+  const canBuildOnHorizon =
+    selectedBuild?.type === "block" &&
+    getPlacementRule(selectedBuild.id, "horizon") === "ground";
   const getPlacementPosition = (point: Vector3): GridPosition => ({
     x: Math.floor(point.x + gridSize / 2),
     y: 0,
@@ -58,7 +60,7 @@ export function HorizonGround() {
       rotation={[-Math.PI / 2, 0, 0]}
       onClick={(event) => {
         event.stopPropagation();
-        if (canBuildDirt) {
+        if (canBuildOnHorizon) {
           placeSelectedBlock(getPlacementPosition(event.point));
           return;
         }
@@ -71,7 +73,7 @@ export function HorizonGround() {
       onPointerMove={(event) => {
         event.stopPropagation();
         setHoveredPlacement(
-          canBuildDirt ? getPlacementPosition(event.point) : null,
+          canBuildOnHorizon ? getPlacementPosition(event.point) : null,
         );
       }}
       onPointerOut={(event) => {

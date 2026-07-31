@@ -12,6 +12,17 @@ function createBlock(
 }
 
 describe("layered world grid", () => {
+  it("allows dirt and stone, but no other blocks, on the horizon", () => {
+    const horizon = { x: 0, y: 0, z: 0 };
+
+    expect(canPlaceBlock("normalBlock", horizon, []).ok).toBe(true);
+    expect(canPlaceBlock("stoneBlock", horizon, []).ok).toBe(true);
+    expect(canPlaceBlock("grassBlock", horizon, []).ok).toBe(false);
+    expect(canPlaceBlock("sandBlock", horizon, []).ok).toBe(false);
+    expect(canPlaceBlock("waterBlock", horizon, []).ok).toBe(false);
+    expect(canPlaceBlock("woodBlock", horizon, []).ok).toBe(false);
+  });
+
   it("indexes solid, decoration, and liquid layers independently", () => {
     const position = { x: 2, y: 1, z: 3 };
     const grass = createBlock("grass", "grassBlock", position);
@@ -27,7 +38,7 @@ describe("layered world grid", () => {
     ]);
   });
 
-  it("allows one water layer to overlap supported grass", () => {
+  it("allows grass and water to overlap in either placement direction", () => {
     const ground = createBlock("ground", "normalBlock", { x: 0, y: 0, z: 0 });
     const grass = createBlock("grass", "grassBlock", { x: 0, y: 1, z: 0 });
     const water = createBlock("water", "waterBlock", { x: 0, y: 1, z: 0 });
@@ -38,6 +49,37 @@ describe("layered world grid", () => {
     expect(
       canPlaceBlock("waterBlock", grass.position, [ground, grass, water]).ok,
     ).toBe(false);
+    expect(
+      canPlaceBlock("grassBlock", water.position, [ground, water]).ok,
+    ).toBe(true);
+  });
+
+  it("allows dirt and stone, but not wood, to replace supported grass", () => {
+    const ground = createBlock("ground", "normalBlock", { x: 0, y: 0, z: 0 });
+    const grass = createBlock("grass", "grassBlock", { x: 0, y: 1, z: 0 });
+
+    expect(canPlaceBlock("normalBlock", grass.position, [ground, grass]).ok).toBe(
+      true,
+    );
+    expect(canPlaceBlock("stoneBlock", grass.position, [ground, grass]).ok).toBe(
+      true,
+    );
+    expect(canPlaceBlock("woodBlock", grass.position, [ground, grass]).ok).toBe(
+      false,
+    );
+  });
+
+  it("allows sand to replace grass even when water shares the target cell", () => {
+    const ground = createBlock("ground", "normalBlock", { x: 0, y: 0, z: 0 });
+    const grass = createBlock("grass", "grassBlock", { x: 0, y: 1, z: 0 });
+    const water = createBlock("water", "waterBlock", { x: 0, y: 1, z: 0 });
+
+    expect(canPlaceBlock("sandBlock", grass.position, [ground, grass]).ok).toBe(
+      true,
+    );
+    expect(
+      canPlaceBlock("sandBlock", grass.position, [ground, grass, water]).ok,
+    ).toBe(true);
   });
 
   it("removes every non-solid layer when sand falls into a cell", () => {
