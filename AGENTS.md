@@ -1,6 +1,6 @@
-# 代码代理开发约束
+# AGENTS.md
 
-本文面向继续维护本项目的代码代理和开发者。开始修改前先阅读本文件；涉及具体方块行为时，再阅读 `docs/design.md`、`docs/block-placement-rules.md` 和对应方块文档。
+本文是本仓库的 Codex 开发约束，适用于仓库根目录及全部子目录。所有命令默认在仓库根目录执行。开始修改前先阅读本文件；涉及具体方块行为时，再阅读 `docs/design.md`、`docs/block-placement-rules.md` 和对应方块文档。
 
 ## 1. 项目目标
 
