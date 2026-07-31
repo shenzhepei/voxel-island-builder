@@ -1,15 +1,15 @@
 # 方块浮岛
 
-一个运行在浏览器中的 3D 体素建造游戏。默认世界为固定种子生成的 `1000x1000` 可编辑地图，出生点附近包含木石房屋、山丘、河流、沙岸和草坪。
+一个运行在浏览器中的 3D 体素建造游戏。默认世界为固定种子生成的 `1000x1000` 可编辑地图，出生点附近包含木制与花岗岩房屋、山丘、河流、沙岸和草坪。
 
-玩家可以逐格放置、选择、拆除和回收土、草、沙子、水、木头与石头。当前版本专注建造，不包含货币、每秒资源、战斗或生存数值。
+玩家可以逐格放置、选择、拆除和回收土、草、沙子、水、木头、花岗岩与玻璃。当前版本专注建造，不包含货币、每秒资源、战斗或生存数值。
 
 ## 当前能力
 
 - 固定种子 `quick-game-v1`，相同版本始终生成相同地形。
 - `16x16` 区块流式加载，镜头附近保持 `7x7` 个活动区块。
 - 全部 `1000x1000` 区域都可逐格编辑，存档只记录玩家增量改动。
-- 出生区固定叠加房屋、山丘、河流、沙岸、石路与草坪。
+- 出生区固定叠加房屋、山丘、河流、沙岸、花岗岩道路与草坪。
 - 俯视镜头支持旋转、缩放和平移，并限制在世界边界内。
 - 点击放置、半透明预览、右键或 `Escape` 退出建造。
 - 方块独立选择、拆除和库存回收。
@@ -76,7 +76,7 @@ npm run preview   # 预览生产构建
 
 ```txt
 WorldCell
-  solid[]       土、沙子、木头、石头
+  solid[]       土、沙子、木头、花岗岩、玻璃
   decoration[]  草
   liquid[]      水
 ```
@@ -87,7 +87,7 @@ WorldCell
 
 ```txt
 src/game/
-  data.ts          六种方块定义和初始背包
+  data.ts          七种方块定义和初始背包
   terrain.ts       固定种子、区块生成和出生区蓝图
   placement.ts     点击目标与放置规则
   world.ts         分层坐标索引
@@ -105,9 +105,10 @@ docs/              详细设计和方块规则
 ## 文档
 
 - [详细设计](./docs/design.md)
-- [六种方块放置规则](./docs/block-placement-rules.md)
+- [七种方块放置规则](./docs/block-placement-rules.md)
 - [土](./docs/dirt-block.md)、[草](./docs/grass-block.md)、[沙子](./docs/sand-block.md)、[水](./docs/water-block.md)
-- [木头](./docs/wood-block.md)、[石头](./docs/stone-block.md)
+- [风与天气环境系统](./docs/environment-system.md)
+- [木头](./docs/wood-block.md)、[花岗岩](./docs/stone-block.md)、[玻璃](./docs/glass-block.md)
 - [Minecraft 水规则研究](./docs/minecraft-water-rules.md)
 - [代码代理开发约束](./agent.md)
 

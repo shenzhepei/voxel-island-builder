@@ -1,5 +1,5 @@
-import { Trash2 } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { CloudRain, Snowflake, Sun, Trash2, Wind } from "lucide-react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Canvas } from "@react-three/fiber";
 import { blockIds, blocks } from "../game/data";
 import { hasInventory } from "../game/math";
@@ -12,6 +12,94 @@ import {
   BlockInventoryModel,
   type BlockConnections,
 } from "../scene/GameScene";
+import { environmentRuntime } from "../scene/environment/runtime";
+
+function EnvironmentDebugPanel() {
+  const enabled = useMemo(
+    () =>
+      new URLSearchParams(window.location.search).get("environmentDebug") ===
+      "1",
+    [],
+  );
+  const override = useSyncExternalStore(
+    environmentRuntime.subscribeOverride,
+    environmentRuntime.getOverride,
+    environmentRuntime.getOverride,
+  );
+
+  if (!enabled) return null;
+
+  const weatherOptions = [
+    { id: "auto" as const, label: "自动", icon: Wind },
+    { id: "clear" as const, label: "晴", icon: Sun },
+    { id: "rain" as const, label: "雨", icon: CloudRain },
+    { id: "snow" as const, label: "雪", icon: Snowflake },
+  ];
+  const manualWind = override.windStrength ?? 0.5;
+
+  return (
+    <section className="environment-debug" aria-label="环境调试">
+      <div className="weather-segments" role="group" aria-label="固定天气">
+        {weatherOptions.map((option) => {
+          const Icon = option.icon;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              className={override.weather === option.id ? "is-active" : ""}
+              onClick={() =>
+                environmentRuntime.setOverride({
+                  ...override,
+                  weather: option.id,
+                })
+              }
+              title={option.label}
+            >
+              <Icon size={15} />
+              <span>{option.label}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="wind-control">
+        <Wind size={16} />
+        <input
+          aria-label="风力"
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value={manualWind}
+          disabled={override.windStrength === null}
+          onInput={(event) =>
+            environmentRuntime.setOverride({
+              ...override,
+              windStrength: Number(event.currentTarget.value),
+            })
+          }
+        />
+        <strong>
+          {override.windStrength === null
+            ? "自动"
+            : override.windStrength.toFixed(2)}
+        </strong>
+        <label>
+          <input
+            type="checkbox"
+            checked={override.windStrength === null}
+            onChange={(event) =>
+              environmentRuntime.setOverride({
+                ...override,
+                windStrength: event.target.checked ? null : manualWind,
+              })
+            }
+          />
+          自动
+        </label>
+      </div>
+    </section>
+  );
+}
 
 function CubeIcon({ size = 18 }: { size?: number }) {
   return (
@@ -269,6 +357,7 @@ export function Hud() {
 
   return (
     <div className="hud">
+      <EnvironmentDebugPanel />
       <aside className="catalog-panel">
         <div className="inventory-head">
           <div className="panel-title">

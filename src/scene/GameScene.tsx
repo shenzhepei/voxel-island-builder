@@ -10,7 +10,9 @@ import {
   DoubleSide,
   LinearFilter,
   Matrix4,
+  MathUtils,
   MOUSE,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
   Quaternion,
   RepeatWrapping,
@@ -20,13 +22,17 @@ import {
   WebGLCubeRenderTarget,
 } from "three";
 import type {
+  AmbientLight,
   DirectionalLight,
   Group,
+  HemisphereLight,
   InstancedMesh,
+  Points,
   Texture,
 } from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { blockIds, blocks, worldSize } from "../game/data";
+import { getWindAt } from "../game/environment";
 import { canPlaceBlock } from "../game/math";
 import { getPlacementPositionForBlock } from "../game/placement";
 import { useGameStore } from "../game/store";
@@ -39,6 +45,11 @@ import {
 } from "../game/world";
 import { blockGap, toWorldPosition } from "./coordinates";
 import { getDayProgress, horizonRadius } from "./environment/dayNight";
+import {
+  EnvironmentController,
+  EnvironmentEffects,
+} from "./environment/EnvironmentEffects";
+import { environmentRuntime } from "./environment/runtime";
 import { HorizonGround } from "./interaction/HorizonGround";
 import { PlacementPreview } from "./interaction/PlacementPreview";
 import { SelectedBlockHighlight } from "./interaction/SelectedBlockHighlight";
@@ -49,8 +60,11 @@ import {
 
 const sandNormalScale = new Vector2(0.32, 0.32);
 const dirtNormalScale = new Vector2(0.34, 0.34);
+const woodNormalScale = new Vector2(0.3, 0.3);
+const graniteNormalScale = new Vector2(0.46, 0.46);
 const waterSideNormalScale = new Vector2(0.08, 0.08);
 const waterTopNormalScale = new Vector2(0.22, 0.22);
+const glassColor = new Color("#b8e3e5");
 const grassBladesPerBlock = 16;
 const grassBladeGridSize = 4;
 const grassBladeMinHeight = 0.22;
@@ -286,9 +300,147 @@ function getDirtTextures() {
   return dirtTextures;
 }
 
+function sampleGraniteGrain(u: number, v: number, cells: number, seed: number) {
+  const gridX = u * cells;
+  const gridY = v * cells;
+  const originX = Math.floor(gridX);
+  const originY = Math.floor(gridY);
+  const wrap = (value: number) => ((value % cells) + cells) % cells;
+  let closestDistance = Number.POSITIVE_INFINITY;
+  let secondDistance = Number.POSITIVE_INFINITY;
+  let closestX = 0;
+  let closestY = 0;
+
+  for (let offsetY = -1; offsetY <= 1; offsetY += 1) {
+    for (let offsetX = -1; offsetX <= 1; offsetX += 1) {
+      const cellX = originX + offsetX;
+      const cellY = originY + offsetY;
+      const wrappedX = wrap(cellX);
+      const wrappedY = wrap(cellY);
+      const featureX =
+        cellX + 0.16 + textureNoiseHash(wrappedX, wrappedY, seed) * 0.68;
+      const featureY =
+        cellY +
+        0.16 +
+        textureNoiseHash(wrappedX, wrappedY, seed + 31) * 0.68;
+      const distance = (gridX - featureX) ** 2 + (gridY - featureY) ** 2;
+
+      if (distance < closestDistance) {
+        secondDistance = closestDistance;
+        closestDistance = distance;
+        closestX = wrappedX;
+        closestY = wrappedY;
+      } else if (distance < secondDistance) {
+        secondDistance = distance;
+      }
+    }
+  }
+
+  return {
+    mineral: textureNoiseHash(closestX, closestY, seed + 67),
+    variation: textureNoiseHash(closestX, closestY, seed + 101) - 0.5,
+    edge: Math.min(1, Math.max(0, (secondDistance - closestDistance) * 5)),
+  };
+}
+
+function createGraniteTextures() {
+  const size = 192;
+  const seed = 1201;
+  const broadHeights = createTileableHeightField(size, seed);
+  const graniteHeights = new Float32Array(size * size);
+  const color = new Uint8ClampedArray(size * size * 4);
+  const normal = new Uint8ClampedArray(size * size * 4);
+  const roughness = new Uint8ClampedArray(size * size * 4);
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const pixel = y * size + x;
+      const index = pixel * 4;
+      const u = x / size;
+      const v = y / size;
+      const grain = sampleGraniteGrain(u, v, 27, seed + 149);
+      const micro = sampleTileableTextureNoise(u, v, 64, seed + 211) - 0.5;
+      const broad = broadHeights[pixel] - 0.5;
+      const boundaryShade = (1 - grain.edge) * 7;
+      let red: number;
+      let green: number;
+      let blue: number;
+      let mineralHeight: number;
+      let roughnessValue: number;
+
+      if (grain.mineral < 0.15) {
+        // Biotite mica: sparse dark, slightly smoother flecks.
+        red = 62;
+        green = 58;
+        blue = 56;
+        mineralHeight = -0.05;
+        roughnessValue = 166;
+      } else if (grain.mineral < 0.42) {
+        // Quartz: cool translucent-looking light grains.
+        red = 181;
+        green = 176;
+        blue = 169;
+        mineralHeight = 0.025;
+        roughnessValue = 184;
+      } else if (grain.mineral < 0.75) {
+        // Potassium feldspar gives granite its characteristic warm pink cast.
+        red = 170;
+        green = 132;
+        blue = 123;
+        mineralHeight = 0.065;
+        roughnessValue = 211;
+      } else {
+        // Plagioclase balances the warm grains with neutral gray crystals.
+        red = 147;
+        green = 143;
+        blue = 136;
+        mineralHeight = 0.01;
+        roughnessValue = 224;
+      }
+
+      const crystalVariation = grain.variation * 20 + broad * 15 + micro * 7;
+      color[index] = red + crystalVariation - boundaryShade;
+      color[index + 1] = green + crystalVariation * 0.9 - boundaryShade;
+      color[index + 2] = blue + crystalVariation * 0.82 - boundaryShade;
+      color[index + 3] = 255;
+
+      graniteHeights[pixel] =
+        0.5 + broad * 0.22 + mineralHeight * grain.edge + micro * 0.055;
+      const finalRoughness =
+        roughnessValue + (1 - grain.edge) * 18 + micro * 13;
+      roughness[index] = finalRoughness;
+      roughness[index + 1] = finalRoughness;
+      roughness[index + 2] = finalRoughness;
+      roughness[index + 3] = 255;
+    }
+  }
+
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      writeHeightNormal(
+        normal,
+        (y * size + x) * 4,
+        graniteHeights,
+        size,
+        x,
+        y,
+        8,
+      );
+    }
+  }
+
+  return {
+    colorMap: createGeneratedTexture(size, color, true),
+    normalMap: createGeneratedTexture(size, normal),
+    roughnessMap: createGeneratedTexture(size, roughness),
+  };
+}
+
 function createStructureTextures(kind: "woodBlock" | "stoneBlock") {
+  if (kind === "stoneBlock") return createGraniteTextures();
+
   const size = 128;
-  const seed = kind === "woodBlock" ? 907 : 1201;
+  const seed = 907;
   const heights = createTileableHeightField(size, seed);
   const color = new Uint8ClampedArray(size * size * 4);
   const normal = new Uint8ClampedArray(size * size * 4);
@@ -302,27 +454,16 @@ function createStructureTextures(kind: "woodBlock" | "stoneBlock") {
       const detail = sampleTileableTextureNoise(
         x / size,
         y / size,
-        kind === "woodBlock" ? 14 : 22,
+        14,
         seed + 73,
       );
-
-      if (kind === "woodBlock") {
-        const grain = Math.sin((x / size) * Math.PI * 18 + detail * 3.2);
-        color[index] = 137 + height * 34 + grain * 12;
-        color[index + 1] = 87 + height * 25 + grain * 7;
-        color[index + 2] = 46 + height * 18 + grain * 4;
-      } else {
-        const mineral = (detail - 0.5) * 30;
-        color[index] = 118 + height * 38 + mineral;
-        color[index + 1] = 123 + height * 34 + mineral * 0.9;
-        color[index + 2] = 120 + height * 32 + mineral * 0.8;
-      }
+      const grain = Math.sin((x / size) * Math.PI * 18 + detail * 3.2);
+      color[index] = 137 + height * 34 + grain * 12;
+      color[index + 1] = 87 + height * 25 + grain * 7;
+      color[index + 2] = 46 + height * 18 + grain * 4;
       color[index + 3] = 255;
 
-      const roughnessValue =
-        kind === "woodBlock"
-          ? 205 + detail * 30
-          : 220 + height * 24 + detail * 18;
+      const roughnessValue = 205 + detail * 30;
       roughness[index] = roughnessValue;
       roughness[index + 1] = roughnessValue;
       roughness[index + 2] = roughnessValue;
@@ -339,7 +480,7 @@ function createStructureTextures(kind: "woodBlock" | "stoneBlock") {
         size,
         x,
         y,
-        kind === "woodBlock" ? 4.5 : 7,
+        4.5,
       );
     }
   }
@@ -454,6 +595,9 @@ type GrassBladeInstance = {
 
 type GrassWindUniforms = {
   uGrassTime: { value: number };
+  uWindDirection: { value: Vector2 };
+  uWindStrength: { value: number };
+  uWindGust: { value: number };
 };
 
 function createGrassBladeMaterial(windUniforms: GrassWindUniforms) {
@@ -469,24 +613,35 @@ function createGrassBladeMaterial(windUniforms: GrassWindUniforms) {
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uGrassTime = windUniforms.uGrassTime;
+    shader.uniforms.uWindDirection = windUniforms.uWindDirection;
+    shader.uniforms.uWindStrength = windUniforms.uWindStrength;
+    shader.uniforms.uWindGust = windUniforms.uWindGust;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
-        `#include <common>\nuniform float uGrassTime;`,
+        `#include <common>
+uniform float uGrassTime;
+uniform vec2 uWindDirection;
+uniform float uWindStrength;
+uniform float uWindGust;`,
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
 float bladeHeight = clamp(position.y, 0.0, 1.0);
 vec3 grassAnchor = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-float broadWind = sin(uGrassTime * 1.15 + grassAnchor.x * 0.72 + grassAnchor.z * 0.48);
-float fineWind = sin(uGrassTime * 2.05 + grassAnchor.x * 2.3 - grassAnchor.z * 1.8) * 0.35;
-float grassSway = (broadWind + fineWind) * pow(bladeHeight, 2.15);
-transformed.x += grassSway * 0.065;
-transformed.z += grassSway * 0.032;`,
+float alongWind = dot(grassAnchor.xz, uWindDirection);
+float acrossWind = dot(grassAnchor.xz, vec2(-uWindDirection.y, uWindDirection.x));
+float windFront = 0.5 + sin(alongWind * 0.16 + acrossWind * 0.035 - uGrassTime * (0.55 + uWindStrength * 1.8)) * 0.36;
+windFront += sin(alongWind * 0.051 - acrossWind * 0.083 + uWindGust * 5.0) * 0.14;
+float localWind = clamp(windFront, 0.0, 1.0) * uWindStrength;
+float fineWind = sin(uGrassTime * 2.4 + alongWind * 1.7) * 0.12 * uWindStrength;
+float grassSway = (localWind + fineWind) * pow(bladeHeight, 2.15) * 0.1;
+transformed.x += grassSway * uWindDirection.x;
+transformed.z += grassSway * uWindDirection.y;`,
       );
   };
-  material.customProgramCacheKey = () => "voxel-fluffy-grass-v1";
+  material.customProgramCacheKey = () => "voxel-fluffy-grass-environment-v2";
   return material;
 }
 
@@ -495,7 +650,12 @@ function FluffyGrass() {
   const worldBlocks = useGameStore((state) => state.worldBlocks);
   const activeChunk = useGameStore((state) => state.activeChunk);
   const windUniforms = useMemo(
-    () => ({ uGrassTime: { value: 0 } }),
+    () => ({
+      uGrassTime: { value: 0 },
+      uWindDirection: { value: new Vector2(1, 0) },
+      uWindStrength: { value: 0 },
+      uWindGust: { value: 0 },
+    }),
     [],
   );
   const geometry = useMemo(() => createGrassBladeGeometry(), []);
@@ -630,7 +790,12 @@ function FluffyGrass() {
   );
 
   useFrame((state) => {
+    const frame = environmentRuntime.getFrame();
     windUniforms.uGrassTime.value = state.clock.elapsedTime;
+    windUniforms.uWindDirection.value.set(...frame.wind.direction);
+    windUniforms.uWindStrength.value = frame.wind.strength;
+    windUniforms.uWindGust.value = frame.wind.gust;
+    material.color.setScalar(1 - frame.wetness * 0.12);
   });
 
   if (instances.length === 0) return null;
@@ -712,6 +877,104 @@ function cloneWaterTextures() {
   sideNormalMap.needsUpdate = true;
 
   return { surfaceMap, topNormalMap, sideNormalMap };
+}
+
+type WaterWaveUniforms = {
+  uWaterTime: { value: number };
+  uWaterWindDirection: { value: Vector2 };
+  uWaterWaveStrength: { value: number };
+  uRainRippleStrength: { value: number };
+};
+
+function createWaterWaveUniforms(): WaterWaveUniforms {
+  return {
+    uWaterTime: { value: 0 },
+    uWaterWindDirection: { value: new Vector2(1, 0) },
+    uWaterWaveStrength: { value: 0 },
+    uRainRippleStrength: { value: 0 },
+  };
+}
+
+function applyWaterWaveShader(
+  shader: {
+    uniforms: Record<string, unknown>;
+    vertexShader: string;
+    fragmentShader: string;
+  },
+  uniforms: WaterWaveUniforms,
+  surface: "top" | "side",
+) {
+  shader.uniforms.uWaterTime = uniforms.uWaterTime;
+  shader.uniforms.uWaterWindDirection = uniforms.uWaterWindDirection;
+  shader.uniforms.uWaterWaveStrength = uniforms.uWaterWaveStrength;
+  shader.uniforms.uRainRippleStrength = uniforms.uRainRippleStrength;
+  const verticalFactor = surface === "top" ? "1.0" : "uv.y";
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      "#include <common>",
+      `#include <common>
+uniform float uWaterTime;
+uniform vec2 uWaterWindDirection;
+uniform float uWaterWaveStrength;
+varying vec3 vWaterWorldPosition;`,
+    )
+    .replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+vec3 waterWorldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
+vWaterWorldPosition = waterWorldPosition;
+float waterAlongWind = dot(waterWorldPosition.xz, uWaterWindDirection);
+float waterAcrossWind = dot(waterWorldPosition.xz, vec2(-uWaterWindDirection.y, uWaterWindDirection.x));
+float waterWave = sin(waterAlongWind * 1.35 - uWaterTime * 1.8);
+waterWave += sin(waterAcrossWind * 2.2 - uWaterTime * 2.45) * 0.42;
+transformed.y += (waterWave / 1.42) * uWaterWaveStrength * ${verticalFactor};`,
+    );
+
+  if (surface === "top") {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+uniform float uWaterTime;
+uniform float uRainRippleStrength;
+varying vec3 vWaterWorldPosition;
+
+float rainRippleHash(vec2 value) {
+  return fract(sin(dot(value, vec2(127.1, 311.7))) * 43758.5453);
+}`,
+      )
+      .replace(
+        "#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>
+if (uRainRippleStrength > 0.001) {
+  vec2 ripplePosition = vWaterWorldPosition.xz * 1.35;
+  vec2 rippleCell = floor(ripplePosition);
+  vec2 rippleGradient = vec2(0.0);
+
+  for (int offsetY = -1; offsetY <= 1; offsetY += 1) {
+    for (int offsetX = -1; offsetX <= 1; offsetX += 1) {
+      vec2 cell = rippleCell + vec2(float(offsetX), float(offsetY));
+      float randomValue = rainRippleHash(cell);
+      vec2 center = cell + vec2(
+        0.18 + rainRippleHash(cell + 17.0) * 0.64,
+        0.18 + rainRippleHash(cell + 43.0) * 0.64
+      );
+      vec2 delta = ripplePosition - center;
+      float distanceToDrop = length(delta);
+      float phase = fract(uWaterTime * 0.82 + randomValue);
+      float radius = phase * 0.72;
+      float ring = smoothstep(0.075, 0.018, abs(distanceToDrop - radius));
+      ring *= (1.0 - phase) * step(randomValue, uRainRippleStrength * 0.92);
+      rippleGradient += normalize(delta + vec2(0.0001)) * ring;
+    }
+  }
+
+  vec3 rippleWorldDelta = vec3(-rippleGradient.x, 0.0, -rippleGradient.y) * 0.32;
+  vec3 rippleViewDelta = (viewMatrix * vec4(rippleWorldDelta, 0.0)).xyz;
+  normal = normalize(normal + rippleViewDelta * uRainRippleStrength * 0.3);
+}`,
+      );
+  }
 }
 
 export type BlockConnections = {
@@ -892,7 +1155,12 @@ const isolatedBlockConnections: BlockConnections = {
 function InventoryGrassBlades() {
   const meshRef = useRef<InstancedMesh>(null);
   const windUniforms = useMemo<GrassWindUniforms>(
-    () => ({ uGrassTime: { value: 0 } }),
+    () => ({
+      uGrassTime: { value: 0 },
+      uWindDirection: { value: new Vector2(1, 0) },
+      uWindStrength: { value: 0 },
+      uWindGust: { value: 0 },
+    }),
     [],
   );
   const geometry = useMemo(() => createGrassBladeGeometry(), []);
@@ -969,7 +1237,11 @@ function InventoryGrassBlades() {
   );
 
   useFrame((state) => {
+    const frame = environmentRuntime.getFrame();
     windUniforms.uGrassTime.value = state.clock.elapsedTime;
+    windUniforms.uWindDirection.value.set(...frame.wind.direction);
+    windUniforms.uWindStrength.value = frame.wind.strength;
+    windUniforms.uWindGust.value = frame.wind.gust;
   });
 
   return (
@@ -988,10 +1260,15 @@ export function BlockInventoryModel({
   blockId: BlockId;
   connections?: BlockConnections;
 }) {
+  const waterSideMaterialRef = useRef<MeshPhysicalMaterial>(null);
+  const waterTopMaterialRef = useRef<MeshPhysicalMaterial>(null);
+  const waterResponseRef = useRef(0);
   const definition = blocks[blockId];
   const isDirt = blockId === "normalBlock";
   const isGrass = blockId === "grassBlock";
   const isSand = blockId === "sandBlock";
+  const isStone = blockId === "stoneBlock";
+  const isGlass = blockId === "glassBlock";
   const isWater = blockId === "waterBlock";
   const dirtMaps = isDirt ? getDirtTextures() : null;
   const sandMaps = isSand ? getSandTextures() : null;
@@ -1015,6 +1292,8 @@ export function BlockInventoryModel({
     () => (isWater ? cloneWaterTextures() : null),
     [isWater],
   );
+  const waterSideWaveUniforms = useMemo(createWaterWaveUniforms, []);
+  const waterTopWaveUniforms = useMemo(createWaterWaveUniforms, []);
   const waterHeights = useMemo<WaterCornerHeights>(
     () => [1, 1, 1, 1],
     [],
@@ -1058,12 +1337,42 @@ export function BlockInventoryModel({
     [waterMaps],
   );
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
     if (!waterMaps) return;
-    const time = state.clock.elapsedTime;
-    waterMaps.surfaceMap.offset.set(time * 0.006, time * 0.004);
-    waterMaps.topNormalMap.offset.set(time * -0.007, time * 0.011);
-    waterMaps.sideNormalMap.offset.set(time * -0.005, time * 0.008);
+    const frame = environmentRuntime.getFrame();
+    const wind = getWindAt({ x: 0, z: 0 }, frame);
+    waterResponseRef.current = MathUtils.damp(
+      waterResponseRef.current,
+      wind.strength,
+      1.55,
+      delta,
+    );
+    const response = waterResponseRef.current;
+    const [directionX, directionZ] = wind.direction;
+    const surfaceSpeed = 0.003 + response * 0.018;
+    const normalSpeed = 0.006 + response * 0.028;
+    waterMaps.surfaceMap.offset.x += directionX * surfaceSpeed * delta;
+    waterMaps.surfaceMap.offset.y += directionZ * surfaceSpeed * delta;
+    waterMaps.topNormalMap.offset.x -= directionZ * normalSpeed * delta;
+    waterMaps.topNormalMap.offset.y += directionX * normalSpeed * delta;
+    waterMaps.sideNormalMap.offset.x += directionX * normalSpeed * 0.7 * delta;
+    waterMaps.sideNormalMap.offset.y -= directionZ * normalSpeed * 0.7 * delta;
+
+    const normalStrength = 0.12 + response * 0.28;
+    waterTopMaterialRef.current?.normalScale.set(normalStrength, normalStrength);
+    waterSideMaterialRef.current?.normalScale.set(
+      normalStrength * 0.42,
+      normalStrength * 0.42,
+    );
+    [waterSideWaveUniforms, waterTopWaveUniforms].forEach((uniforms) => {
+      uniforms.uWaterTime.value = state.clock.elapsedTime;
+      uniforms.uWaterWindDirection.value.set(directionX, directionZ);
+      uniforms.uWaterWaveStrength.value = Math.min(
+        0.025,
+        response * 0.025,
+      );
+      uniforms.uRainRippleStrength.value = 0;
+    });
   });
 
   if (isGrass) {
@@ -1075,6 +1384,7 @@ export function BlockInventoryModel({
       <>
         <mesh geometry={waterSideGeometry}>
           <meshPhysicalMaterial
+            ref={waterSideMaterialRef}
             color={definition.color}
             emissive={definition.emissive ?? "#000000"}
             emissiveIntensity={0.12}
@@ -1091,11 +1401,16 @@ export function BlockInventoryModel({
             opacity={0.5}
             depthWrite={false}
             side={DoubleSide}
+            onBeforeCompile={(shader) =>
+              applyWaterWaveShader(shader, waterSideWaveUniforms, "side")
+            }
+            customProgramCacheKey={() => "inventory-water-side-environment-v1"}
           />
         </mesh>
         {!connections.positiveY && (
           <mesh geometry={waterTopGeometry}>
             <meshPhysicalMaterial
+              ref={waterTopMaterialRef}
               color={definition.topColor}
               emissive={definition.emissive ?? "#000000"}
               emissiveIntensity={0.1}
@@ -1115,10 +1430,42 @@ export function BlockInventoryModel({
               opacity={0.82}
               depthWrite={false}
               side={DoubleSide}
+              onBeforeCompile={(shader) =>
+                applyWaterWaveShader(shader, waterTopWaveUniforms, "top")
+              }
+              customProgramCacheKey={() => "inventory-water-top-environment-v1"}
             />
           </mesh>
         )}
       </>
+    );
+  }
+
+  if (isGlass) {
+    return (
+      <mesh position={blockOffset} castShadow={false} receiveShadow>
+        <boxGeometry args={blockSize} />
+        <meshPhysicalMaterial
+          color={glassColor}
+          roughness={0.1}
+          metalness={0}
+          ior={1.52}
+          transmission={0.5}
+          thickness={0.18}
+          attenuationColor="#d9f4f2"
+          attenuationDistance={2.4}
+          reflectivity={0.72}
+          clearcoat={1}
+          clearcoatRoughness={0.06}
+          envMapIntensity={1.45}
+          specularIntensity={1}
+          specularColor="#efffff"
+          transparent
+          opacity={0.5}
+          depthWrite={false}
+          side={DoubleSide}
+        />
+      </mesh>
     );
   }
 
@@ -1139,14 +1486,20 @@ export function BlockInventoryModel({
               ? dirtNormalScale
               : sandMaps
                 ? sandNormalScale
-                : undefined
+                : structureMaps
+                  ? isStone
+                    ? graniteNormalScale
+                    : woodNormalScale
+                  : undefined
           }
           roughnessMap={
             dirtMaps?.dirtRoughnessMap ??
             sandMaps?.roughnessMap ??
             structureMaps?.roughnessMap
           }
-          roughness={dirtMaps ? 0.92 : sandMaps ? 0.92 : 0.84}
+          roughness={
+            dirtMaps ? 0.92 : sandMaps ? 0.92 : isStone ? 0.98 : 0.84
+          }
           metalness={0}
         />
       </mesh>
@@ -1173,14 +1526,20 @@ export function BlockInventoryModel({
                 ? dirtNormalScale
                 : sandMaps
                   ? sandNormalScale
-                  : undefined
+                  : structureMaps
+                    ? isStone
+                      ? graniteNormalScale
+                      : woodNormalScale
+                    : undefined
             }
             roughnessMap={
               dirtMaps?.dirtRoughnessMap ??
               sandMaps?.roughnessMap ??
               structureMaps?.roughnessMap
             }
-            roughness={dirtMaps ? 0.92 : sandMaps ? 0.96 : 0.82}
+            roughness={
+              dirtMaps ? 0.92 : sandMaps ? 0.96 : isStone ? 0.98 : 0.82
+            }
             metalness={0}
             polygonOffset
             polygonOffsetFactor={-1}
@@ -1389,9 +1748,16 @@ function MergedBlockSurface({
   surfaceKind: SurfaceKind;
   interactions: BlockInteractionHandlers;
 }) {
+  const solidMaterialRef = useRef<MeshStandardMaterial>(null);
+  const waterMaterialRef = useRef<MeshPhysicalMaterial>(null);
+  const glassMaterialRef = useRef<MeshPhysicalMaterial>(null);
+  const waterResponseRef = useRef(0);
+  const waterWaveUniforms = useMemo(createWaterWaveUniforms, []);
   const definition = blocks[blockId];
   const isDirt = blockId === "normalBlock";
   const isSand = blockId === "sandBlock";
+  const isStone = blockId === "stoneBlock";
+  const isGlass = blockId === "glassBlock";
   const isWater = blockId === "waterBlock";
   const isGrass = blockId === "grassBlock";
   const dirtMaps = isDirt ? getDirtTextures() : null;
@@ -1408,6 +1774,24 @@ function MergedBlockSurface({
     () => createBlockSurfaceGeometry(surfaceBlocks, worldGrid, surfaceKind),
     [surfaceBlocks, surfaceKind, worldGrid],
   );
+  const dryColor = useMemo(
+    () =>
+      new Color(
+        dirtMaps || structureMaps
+          ? "#ffffff"
+          : surfaceKind === "top"
+            ? definition.topColor
+            : definition.color,
+      ),
+    [definition.color, definition.topColor, dirtMaps, structureMaps, surfaceKind],
+  );
+  const dryRoughness = dirtMaps
+    ? 0.92
+    : sandMaps
+      ? 0.95
+      : isStone
+        ? 0.98
+        : 0.84;
 
   useEffect(
     () => () => {
@@ -1425,12 +1809,67 @@ function MergedBlockSurface({
     [waterMaps],
   );
 
-  useFrame((state) => {
-    if (!waterMaps) return;
-    const time = state.clock.elapsedTime;
-    waterMaps.surfaceMap.offset.set(time * 0.006, time * 0.004);
-    waterMaps.topNormalMap.offset.set(time * -0.007, time * 0.011);
-    waterMaps.sideNormalMap.offset.set(time * -0.005, time * 0.008);
+  useFrame((state, delta) => {
+    const frame = environmentRuntime.getFrame();
+
+    if (waterMaps) {
+      const anchor = surfaceBlocks[0]?.position ?? { x: 0, z: 0 };
+      const wind = getWindAt(anchor, frame);
+      waterResponseRef.current = MathUtils.damp(
+        waterResponseRef.current,
+        wind.strength,
+        1.55,
+        delta,
+      );
+      const response = waterResponseRef.current;
+      const [directionX, directionZ] = wind.direction;
+      const surfaceSpeed = 0.003 + response * 0.018;
+      const normalSpeed = 0.006 + response * 0.028;
+      waterMaps.surfaceMap.offset.x += directionX * surfaceSpeed * delta;
+      waterMaps.surfaceMap.offset.y += directionZ * surfaceSpeed * delta;
+      waterMaps.topNormalMap.offset.x -= directionZ * normalSpeed * delta;
+      waterMaps.topNormalMap.offset.y += directionX * normalSpeed * delta;
+      waterMaps.sideNormalMap.offset.x += directionX * normalSpeed * 0.7 * delta;
+      waterMaps.sideNormalMap.offset.y -= directionZ * normalSpeed * 0.7 * delta;
+      const normalStrength =
+        0.12 + response * 0.28 + frame.rainIntensity * 0.08;
+      waterMaterialRef.current?.normalScale.set(
+        surfaceKind === "top" ? normalStrength : normalStrength * 0.42,
+        surfaceKind === "top" ? normalStrength : normalStrength * 0.42,
+      );
+      waterWaveUniforms.uWaterTime.value = state.clock.elapsedTime;
+      waterWaveUniforms.uWaterWindDirection.value.set(directionX, directionZ);
+      waterWaveUniforms.uWaterWaveStrength.value = Math.min(
+        0.025,
+        response * 0.021 + frame.rainIntensity * 0.004,
+      );
+      waterWaveUniforms.uRainRippleStrength.value = frame.rainIntensity;
+    }
+
+    if (solidMaterialRef.current && !isGrass) {
+      const darkening = isDirt
+        ? 0.18
+        : isSand
+          ? 0.13
+          : blockId === "woodBlock"
+            ? 0.16
+            : 0.1;
+      solidMaterialRef.current.color
+        .copy(dryColor)
+        .multiplyScalar(1 - frame.wetness * darkening);
+      solidMaterialRef.current.roughness = Math.max(
+        0.58,
+        dryRoughness - frame.wetness * (isStone ? 0.2 : 0.16),
+      );
+    }
+
+    if (glassMaterialRef.current) {
+      glassMaterialRef.current.color.copy(glassColor);
+      glassMaterialRef.current.roughness = 0.1 - frame.wetness * 0.04;
+      glassMaterialRef.current.clearcoatRoughness =
+        0.06 - frame.wetness * 0.025;
+      glassMaterialRef.current.envMapIntensity = 1.45 + frame.wetness * 0.25;
+    }
   });
 
   if (surface.faceOwners.length === 0) return null;
@@ -1443,9 +1882,9 @@ function MergedBlockSurface({
   return (
     <mesh
       geometry={surface.geometry}
-      castShadow={!isWater && !isGrass}
+      castShadow={!isWater && !isGrass && !isGlass}
       receiveShadow={!isGrass}
-      renderOrder={isWater ? 4 : 0}
+      renderOrder={isWater ? 4 : isGlass ? 3 : 0}
       onClick={(event) => {
         event.stopPropagation();
         const owner = resolveOwner(event.faceIndex);
@@ -1471,6 +1910,7 @@ function MergedBlockSurface({
       ) : isWater ? (
         surfaceKind === "top" ? (
           <meshPhysicalMaterial
+            ref={waterMaterialRef}
             color={definition.topColor}
             emissive={definition.emissive ?? "#000000"}
             emissiveIntensity={0.1}
@@ -1488,9 +1928,14 @@ function MergedBlockSurface({
             opacity={0.82}
             depthWrite={false}
             side={DoubleSide}
+            onBeforeCompile={(shader) =>
+              applyWaterWaveShader(shader, waterWaveUniforms, "top")
+            }
+            customProgramCacheKey={() => "merged-water-top-environment-v1"}
           />
         ) : (
           <meshPhysicalMaterial
+            ref={waterMaterialRef}
             color={definition.color}
             emissive={definition.emissive ?? "#000000"}
             emissiveIntensity={0.12}
@@ -1507,10 +1952,37 @@ function MergedBlockSurface({
             opacity={0.5}
             depthWrite={false}
             side={DoubleSide}
+            onBeforeCompile={(shader) =>
+              applyWaterWaveShader(shader, waterWaveUniforms, "side")
+            }
+            customProgramCacheKey={() => "merged-water-side-environment-v1"}
           />
         )
+      ) : isGlass ? (
+        <meshPhysicalMaterial
+          ref={glassMaterialRef}
+          color={glassColor}
+          roughness={0.1}
+          metalness={0}
+          ior={1.52}
+          transmission={0.5}
+          thickness={0.18}
+          attenuationColor="#d9f4f2"
+          attenuationDistance={2.4}
+          reflectivity={0.72}
+          clearcoat={1}
+          clearcoatRoughness={0.06}
+          envMapIntensity={1.45}
+          specularIntensity={1}
+          specularColor="#efffff"
+          transparent
+          opacity={0.5}
+          depthWrite={false}
+          side={DoubleSide}
+        />
       ) : (
         <meshStandardMaterial
+          ref={solidMaterialRef}
           color={
             dirtMaps || structureMaps
               ? "#ffffff"
@@ -1525,14 +1997,24 @@ function MergedBlockSurface({
             structureMaps?.normalMap
           }
           normalScale={
-            dirtMaps ? dirtNormalScale : sandMaps ? sandNormalScale : undefined
+            dirtMaps
+              ? dirtNormalScale
+              : sandMaps
+                ? sandNormalScale
+                : structureMaps
+                  ? isStone
+                    ? graniteNormalScale
+                    : woodNormalScale
+                  : undefined
           }
           roughnessMap={
             dirtMaps?.dirtRoughnessMap ??
             sandMaps?.roughnessMap ??
             structureMaps?.roughnessMap
           }
-          roughness={dirtMaps ? 0.92 : sandMaps ? 0.95 : 0.84}
+          roughness={
+            dirtMaps ? 0.92 : sandMaps ? 0.95 : isStone ? 0.98 : 0.84
+          }
           metalness={0}
         />
       )}
@@ -1922,6 +2404,7 @@ function BlockWorld() {
     "sandBlock",
     "woodBlock",
     "stoneBlock",
+    "glassBlock",
   ];
 
   return (
@@ -1982,10 +2465,13 @@ function BlockWorld() {
 
 function DayNightLighting() {
   const sunRef = useRef<DirectionalLight>(null);
+  const ambientRef = useRef<AmbientLight>(null);
+  const hemisphereRef = useRef<HemisphereLight>(null);
   const lastSyncedMinuteRef = useRef(-1);
   const setGameTimeMinutes = useGameStore((state) => state.setGameTimeMinutes);
 
   useFrame((state) => {
+    const environment = environmentRuntime.getFrame();
     const progress = getDayProgress(state.clock.elapsedTime);
     const gameTimeMinutes = Math.floor(progress * 1440);
     if (gameTimeMinutes !== lastSyncedMinuteRef.current) {
@@ -2008,21 +2494,47 @@ function DayNightLighting() {
       .clone()
       .lerp(skyDay, daylight)
       .lerp(skySunrise, horizonGlow * 0.55);
+    const rainCover = environment.rainIntensity;
+    const snowCover = environment.snowIntensity;
+    const cloudCover = Math.min(1, rainCover + snowCover * 0.82);
+    const weatherSky = new Color("#71808a").lerp(
+      new Color("#aeb9bd"),
+      snowCover,
+    );
+    skyColor.lerp(weatherSky, cloudCover * 0.66);
 
     state.scene.background = skyColor;
     state.scene.environmentIntensity =
-      0.16 + daylight * 0.94 + horizonGlow * 0.22;
+      (0.16 + daylight * 0.94 + horizonGlow * 0.22) *
+      (1 - cloudCover * 0.38);
+
+    if (ambientRef.current) {
+      ambientRef.current.intensity = 0.24 + cloudCover * 0.08;
+    }
+    if (hemisphereRef.current) {
+      hemisphereRef.current.intensity = 0.52 - cloudCover * 0.12;
+      hemisphereRef.current.color
+        .set("#dbeafe")
+        .lerp(new Color("#cdd7db"), cloudCover * 0.72);
+    }
 
     if (!sunRef.current) return;
     sunRef.current.position.set(sunX, sunY, sunZ);
-    sunRef.current.intensity = 0.12 + daylight * 1.95 + horizonGlow * 0.45;
-    sunRef.current.color.set(daylight > 0.2 ? "#fff2cf" : "#f3a35f");
+    sunRef.current.intensity =
+      (0.12 + daylight * 1.95 + horizonGlow * 0.45) *
+      (1 - cloudCover * 0.72);
+    sunRef.current.color
+      .set(daylight > 0.2 ? "#fff2cf" : "#f3a35f")
+      .lerp(new Color("#dce8ed"), snowCover * 0.55);
   });
 
   return (
     <>
-      <ambientLight intensity={0.24} />
-      <hemisphereLight args={["#dbeafe", "#3d4a42", 0.52]} />
+      <ambientLight ref={ambientRef} intensity={0.24} />
+      <hemisphereLight
+        ref={hemisphereRef}
+        args={["#dbeafe", "#3d4a42", 0.52]}
+      />
       <directionalLight
         ref={sunRef}
         position={[5, 8, 4]}
@@ -2031,6 +2543,34 @@ function DayNightLighting() {
       />
       <pointLight position={[-3, 3, -2]} intensity={0.55} color="#9ec8ff" />
     </>
+  );
+}
+
+function ClearSkySparkles() {
+  const pointsRef = useRef<Points>(null);
+
+  useFrame(() => {
+    const points = pointsRef.current;
+    if (!points || Array.isArray(points.material)) return;
+    const precipitation = Math.min(
+      1,
+      environmentRuntime.getFrame().rainIntensity +
+        environmentRuntime.getFrame().snowIntensity,
+    );
+    points.material.opacity = 0.28 * (1 - precipitation);
+    points.visible = points.material.opacity > 0.01;
+  });
+
+  return (
+    <Sparkles
+      ref={pointsRef}
+      count={70}
+      scale={120}
+      size={1.2}
+      speed={0.2}
+      color="#ffffff"
+      opacity={0.28}
+    />
   );
 }
 
@@ -2110,19 +2650,14 @@ export function GameScene() {
         selectInstance(null);
       }}
     >
+      <EnvironmentController />
       <DayNightLighting />
       <SceneReflectionEnvironment />
       <GameClockPanel />
       <HorizonGround />
       <BlockWorld />
-      <Sparkles
-        count={70}
-        scale={120}
-        size={1.2}
-        speed={0.2}
-        color="#ffffff"
-        opacity={0.28}
-      />
+      <EnvironmentEffects />
+      <ClearSkySparkles />
       <WorldCameraControls />
     </Canvas>
   );

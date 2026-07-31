@@ -11,6 +11,7 @@ import {
   horizonRadius,
   horizonY,
 } from "../environment/dayNight";
+import { environmentRuntime } from "../environment/runtime";
 
 export function HorizonGround() {
   const groundMaterialRef = useRef<MeshBasicMaterial>(null);
@@ -32,6 +33,7 @@ export function HorizonGround() {
   });
 
   useFrame((state) => {
+    const environment = environmentRuntime.getFrame();
     const progress = getDayProgress(state.clock.elapsedTime);
     const angle = progress * Math.PI * 2 - Math.PI / 2;
     const sunHeight = Math.sin(angle);
@@ -43,6 +45,14 @@ export function HorizonGround() {
     const rimColor = new Color("#1d2730")
       .lerp(new Color("#d2e6df"), daylight * 0.7)
       .lerp(new Color("#f0b079"), horizonGlow * 0.38);
+    const cloudCover = Math.min(
+      1,
+      environment.rainIntensity + environment.snowIntensity * 0.82,
+    );
+    groundColor
+      .lerp(new Color("#66746f"), environment.rainIntensity * 0.42)
+      .lerp(new Color("#dce4e4"), environment.snowIntensity * 0.34);
+    rimColor.lerp(new Color("#c8d1d3"), cloudCover * 0.45);
 
     if (groundMaterialRef.current) {
       groundMaterialRef.current.color.copy(groundColor);
@@ -50,7 +60,7 @@ export function HorizonGround() {
     if (rimMaterialRef.current) {
       rimMaterialRef.current.color.copy(rimColor);
       rimMaterialRef.current.opacity =
-        0.2 + daylight * 0.12 + horizonGlow * 0.18;
+        0.2 + daylight * 0.12 + horizonGlow * 0.18 - cloudCover * 0.05;
     }
   });
 

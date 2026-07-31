@@ -39,7 +39,8 @@ button {
 .resource-row,
 .offline-panel,
 .catalog-panel,
-.detail-panel {
+.detail-panel,
+.environment-debug {
   pointer-events: auto;
 }
 
@@ -70,11 +71,79 @@ button {
 .resource-pill,
 .offline-panel,
 .catalog-panel,
-.detail-panel {
+.detail-panel,
+.environment-debug {
   border: 1px solid rgba(23, 33, 29, 0.12);
   background: rgba(255, 255, 255, 0.76);
   box-shadow: 0 16px 40px rgba(36, 62, 49, 0.12);
   backdrop-filter: blur(14px);
+}
+
+.environment-debug {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  width: 292px;
+  border-radius: 8px;
+  padding: 10px;
+}
+
+.weather-segments {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  border-radius: 7px;
+  background: rgba(23, 33, 29, 0.08);
+  padding: 3px;
+}
+
+.weather-segments button {
+  min-width: 0;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(23, 33, 29, 0.72);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 4px;
+}
+
+.weather-segments button.is-active {
+  background: #17211d;
+  color: white;
+}
+
+.wind-control {
+  height: 34px;
+  display: grid;
+  grid-template-columns: 18px 1fr 42px auto;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  font-size: 12px;
+}
+
+.wind-control input[type="range"] {
+  min-width: 0;
+  accent-color: #17211d;
+}
+
+.wind-control strong {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.wind-control label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
 }
 
 .resource-pill {
@@ -437,9 +506,16 @@ button {
   .resource-row,
   .offline-panel,
   .catalog-panel,
-  .detail-panel {
+  .detail-panel,
+  .environment-debug {
     width: 100%;
     max-width: none;
+  }
+
+  .environment-debug {
+    top: 14px;
+    left: 14px;
+    width: min(292px, calc(100vw - 28px));
   }
 
   .resource-pill {
