@@ -6,7 +6,8 @@ export type BlockId =
   | "sandBlock"
   | "waterBlock"
   | "woodBlock"
-  | "stoneBlock";
+  | "stoneBlock"
+  | "glassBlock";
 
 export type BlockSetId = string;
 

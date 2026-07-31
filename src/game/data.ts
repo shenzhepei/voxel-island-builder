@@ -67,11 +67,23 @@ export const blocks: Record<BlockId, BlockDefinition> = {
   },
   stoneBlock: {
     id: "stoneBlock",
-    name: "石头",
+    name: "花岗岩",
     category: "普通",
-    description: "坚固的静态结构方块，适合地基、道路和山体。",
-    color: "#737875",
-    topColor: "#949a96",
+    description: "带花岗岩晶粒的静态结构方块，适合地基、道路和山体。",
+    color: "#8f7d77",
+    topColor: "#aa9289",
+    behavior: "static",
+    layer: "solid",
+    isSolid: true,
+    surfaceCoverage: { type: "full" },
+  },
+  glassBlock: {
+    id: "glassBlock",
+    name: "玻璃",
+    category: "普通",
+    description: "透明的静态结构方块，可承重并用于窗户和采光结构。",
+    color: "#b8e3e5",
+    topColor: "#b8e3e5",
     behavior: "static",
     layer: "solid",
     isSolid: true,
@@ -86,6 +98,7 @@ export const blockIds: BlockId[] = [
   "waterBlock",
   "woodBlock",
   "stoneBlock",
+  "glassBlock",
 ];
 
 export const initialInventory: InventoryState = {
@@ -95,4 +108,5 @@ export const initialInventory: InventoryState = {
   waterBlock: 24,
   woodBlock: 96,
   stoneBlock: 128,
+  glassBlock: 64,
 };

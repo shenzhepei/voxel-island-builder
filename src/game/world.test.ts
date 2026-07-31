@@ -21,6 +21,15 @@ describe("layered world grid", () => {
     expect(canPlaceBlock("sandBlock", horizon, []).ok).toBe(false);
     expect(canPlaceBlock("waterBlock", horizon, []).ok).toBe(false);
     expect(canPlaceBlock("woodBlock", horizon, []).ok).toBe(false);
+    expect(canPlaceBlock("glassBlock", horizon, []).ok).toBe(false);
+  });
+
+  it("treats glass as a solid support", () => {
+    const glass = createBlock("glass", "glassBlock", { x: 0, y: 1, z: 0 });
+
+    expect(
+      canPlaceBlock("normalBlock", { x: 0, y: 2, z: 0 }, [glass]).ok,
+    ).toBe(true);
   });
 
   it("indexes solid, decoration, and liquid layers independently", () => {

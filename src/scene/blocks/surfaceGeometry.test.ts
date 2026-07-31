@@ -36,4 +36,15 @@ describe("merged block surface geometry", () => {
     expect(result.faceOwners).toHaveLength(6);
     expect(result.geometry.index?.count).toBe(result.faceOwners.length * 6);
   });
+
+  it("keeps an opaque face visible behind adjacent glass", () => {
+    const solid = block("solid", 0);
+    const glass = block("glass", 1, "glassBlock");
+    const worldGrid = createWorldGrid([solid, glass]);
+    const solidGeometry = createBlockSurfaceGeometry([solid], worldGrid, "all");
+    const glassGeometry = createBlockSurfaceGeometry([glass], worldGrid, "all");
+
+    expect(solidGeometry.faceOwners).toHaveLength(6);
+    expect(glassGeometry.faceOwners).toHaveLength(5);
+  });
 });

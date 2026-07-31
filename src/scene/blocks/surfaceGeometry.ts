@@ -90,7 +90,8 @@ function isFaceCovered(
   const definition = blocks[blockId];
   return getBlocksAt(worldGrid, position).some((neighbor) => {
     if (definition.layer === "solid") {
-      return blocks[neighbor.blockId].layer === "solid";
+      if (blocks[neighbor.blockId].layer !== "solid") return false;
+      return blockId === "glassBlock" || neighbor.blockId !== "glassBlock";
     }
     return neighbor.blockId === blockId;
   });

@@ -74,8 +74,8 @@ export function canPlaceBlock(
 
   if (position.y === 0) {
     return getPlacementRule(blockId, "horizon") === "ground"
-      ? { ok: true, reason: "土和石头可以直接放在地平线上" }
-      : { ok: false, reason: "只有土和石头可以直接放在地平线上" };
+      ? { ok: true, reason: "土和花岗岩可以直接放在地平线上" }
+      : { ok: false, reason: "只有土和花岗岩可以直接放在地平线上" };
   }
 
   const supports = getBlocksAt(worldGrid, {
