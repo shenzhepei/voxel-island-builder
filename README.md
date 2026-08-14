@@ -1,122 +1,149 @@
-# 方块浮岛
+# Voxel Island Builder
 
-一个运行在浏览器中的 3D 体素建造游戏。默认世界为固定种子生成的 `1000x1000` 可编辑地图，出生点附近包含木制与花岗岩房屋、山丘、河流、沙岸和草坪。
+<!-- repo-languages:start -->
+English | [简体中文](README-zh-CN.md)
+<!-- repo-languages:end -->
 
-玩家可以逐格放置、选择、拆除和回收土、草、沙子、水、木头、花岗岩与玻璃。当前版本专注建造，不包含货币、每秒资源、战斗或生存数值。
+<!-- repo-badges:start -->
+[![Node.js 24](https://img.shields.io/badge/Node.js-24-339933?style=flat-square&logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![pnpm 10.33.2](https://img.shields.io/badge/pnpm-10.33.2-F69220?style=flat-square&logo=pnpm&logoColor=white)](https://pnpm.io)
+[![React 18.3.1](https://img.shields.io/badge/React-18.3.1-61DAFB?style=flat-square&logo=react&logoColor=white)](https://react.dev)
+[![Three.js 0.171.0](https://img.shields.io/badge/Three.js-0.171.0-000000?style=flat-square&logo=threedotjs&logoColor=white)](https://threejs.org)
+[![Vite 6.0.5](https://img.shields.io/badge/Vite-6.0.5-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev)
+[![TypeScript 5.7.2](https://img.shields.io/badge/TypeScript-5.7.2-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Test Coverage](https://img.shields.io/codecov/c/github/shenzhepei/voxel-island-builder?style=flat-square&logo=codecov)](https://codecov.io/gh/shenzhepei/voxel-island-builder)
+[![License](https://img.shields.io/github/license/shenzhepei/voxel-island-builder?style=flat-square)](https://github.com/shenzhepei/voxel-island-builder/blob/HEAD/LICENSE)
+[![Sponsor](https://img.shields.io/github/sponsors/shenzhepei?style=flat-square&logo=githubsponsors&label=Sponsor)](https://github.com/sponsors/shenzhepei)
+<!-- repo-badges:end -->
 
-## 当前能力
+A browser-based 3D voxel building game set in a deterministic, fully editable `1000x1000` world. The spawn area includes wooden and granite houses, hills, a river, sandy banks, and grassland.
 
-- 固定种子 `quick-game-v1`，相同版本始终生成相同地形。
-- `16x16` 区块流式加载，镜头附近保持 `7x7` 个活动区块。
-- 全部 `1000x1000` 区域都可逐格编辑，存档只记录玩家增量改动。
-- 出生区固定叠加房屋、山丘、河流、沙岸、花岗岩道路与草坪。
-- 俯视镜头支持旋转、缩放和平移，并限制在世界边界内。
-- 点击放置、半透明预览、右键或 `Escape` 退出建造。
-- 方块独立选择、拆除和库存回收。
-- 草与水可以同格存在，并可分别选中和回收。
-- 沙子逐格下落，进入草或水格时移除对应非实体层。
-- 自定义方块集组合与按原配方重复放置。
-- 合并可见表面、近景草叶 LOD、程序化 PBR 材质和昼夜光照。
+Players can place, select, remove, and recover dirt, grass, sand, water, wood, granite, and glass one cell at a time. The current version focuses on building and does not include currency, passive resources, combat, or survival statistics.
 
-## 技术栈
+## Features
 
-| 领域 | 技术 |
+- Deterministic terrain generated from the `quick-game-v1` seed.
+- `16x16` chunk streaming with a `7x7` active-chunk window around the camera.
+- Per-cell editing across the entire `1000x1000` world with delta-only persistence.
+- A designed spawn area with houses, hills, a river, sandy banks, granite paths, and grassland.
+- Orbit, zoom, and pan controls constrained to the world boundary.
+- Click-to-place building with translucent previews and right-click or `Escape` cancellation.
+- Independent block selection, removal, and inventory recovery.
+- Co-located grass and water layers that remain separately selectable and recoverable.
+- Cell-by-cell falling sand that displaces grass or water at its landing cell.
+- Custom connected block sets that can be collected and placed again from their recipe.
+- Merged visible surfaces, near-field grass LOD, procedural PBR materials, and day-night lighting.
+
+## Technology
+
+| Area | Technology |
 | --- | --- |
-| 工程 | Vite 6、TypeScript 5 |
-| UI | React 18、Lucide React |
-| 3D | Three.js、React Three Fiber、Drei |
-| 地形 | Simplex Noise、固定种子、区块生成 |
-| 状态 | Zustand + persist |
-| 物理预留 | React Three Rapier |
-| 测试 | Vitest |
+| Tooling | Vite 6, TypeScript 5 |
+| UI | React 18, Lucide React |
+| 3D | Three.js, React Three Fiber, Drei |
+| Terrain | Simplex Noise, deterministic chunk generation |
+| State | Zustand with persisted deltas |
+| Physics foundation | React Three Rapier |
+| Testing | Vitest with V8 coverage |
 
-## 本地运行
+## Local Development
+
+Requires Node.js 24 and pnpm 10.33.2.
 
 ```bash
-npm install
-npm run dev
+corepack enable
+pnpm install
+pnpm dev
 ```
 
-开发服务器默认地址为 <http://localhost:5173/>。
+The development server is available at <http://localhost:5173/> by default.
 
 ```bash
-npm test          # 运行规则、地形和网格测试
-npm run build     # TypeScript 检查并构建生产版本
-npm run preview   # 预览生产构建
+pnpm test           # Run rule, terrain, and world-grid tests
+pnpm test:coverage  # Generate terminal and LCOV coverage reports
+pnpm build          # Type-check and create a production build
+pnpm preview        # Preview the production build
 ```
 
-## 基本操作
+## Controls
 
-| 操作 | 结果 |
+| Action | Result |
 | --- | --- |
-| 点击背包方块 | 进入对应方块的建造状态 |
-| 移动到世界方块或地平线 | 显示目标格预览 |
-| 左键点击可建造位置 | 放置方块 |
-| 左键拖动 | 旋转视角 |
-| 右键拖动、中键拖动或 `Shift` + 左键拖动 | 平移视角并加载沿途区块 |
-| 滚轮 | 缩放视角 |
-| 右键单击或按 `Escape` | 退出建造状态 |
-| 非建造状态点击方块 | 选中方块；同格多层会循环选择 |
-| 点击“拆除并回收” | 删除当前实例并返还可回收方块 |
-| 点击“合成为方块集” | 收取玩家建造的连通结构并创建组合 |
+| Click an inventory block | Enter build mode for that block |
+| Move over a world block or horizon | Preview the target cell |
+| Left-click a valid target | Place a block |
+| Left-drag | Rotate the camera |
+| Right-drag, middle-drag, or `Shift` + left-drag | Pan the camera and stream nearby chunks |
+| Mouse wheel | Zoom |
+| Right-click or press `Escape` | Exit build mode |
+| Click a block outside build mode | Select it; repeated clicks cycle co-located layers |
+| Click **Remove and recover** | Remove the selected instance and return recoverable inventory |
+| Click **Create block set** | Collect a connected player-built structure into a reusable set |
 
-## 世界与存档
+## World and Persistence
 
-地图逻辑范围为 `x=0..999`、`z=0..999`。基础地形无需整体存入浏览器：
+The logical world covers `x=0..999` and `z=0..999`. Base terrain is reconstructed rather than stored in full:
 
-```txt
-固定种子 + 生成器版本
-  -> 按需生成活动区块
-  + removedBaseBlockIds  已拆除的生成方块
-  + placedBlocks         玩家新增或移动的方块
-  = 当前可见世界
+```text
+deterministic seed + generator version
+  -> active chunks generated on demand
+  + removedBaseBlockIds  removed generated blocks
+  + placedBlocks         player additions and moves
+  = current visible world
 ```
 
-每个活动区块的方块仍按三个占用层索引：
+Each active cell is indexed by occupancy layer:
 
-```txt
+```text
 WorldCell
-  solid[]       土、沙子、木头、花岗岩、玻璃
-  decoration[]  草
-  liquid[]      水
+  solid[]       dirt, sand, wood, granite, glass
+  decoration[]  grass
+  liquid[]      water
 ```
 
-存档版本已升级为 `3`。旧版小地图存档会直接替换为新的固定种子世界。
+Save format version `3` replaces legacy small-world saves with the deterministic world.
 
-## 项目结构
+## Project Structure
 
-```txt
+```text
 src/game/
-  data.ts          七种方块定义和初始背包
-  terrain.ts       固定种子、区块生成和出生区蓝图
-  placement.ts     点击目标与放置规则
-  world.ts         分层坐标索引
-  math.ts          校验、连通、方块集和沙子重力
-  store.ts         活动世界、增量存档和状态动作
+  data.ts          block definitions and initial inventory
+  terrain.ts       deterministic chunks and spawn blueprint
+  placement.ts     target and placement rules
+  world.ts         layered coordinate index
+  math.ts          validation, connectivity, block sets, and sand gravity
+  store.ts         active world, persisted deltas, and state actions
 src/scene/
-  GameScene.tsx    场景、材质、合并网格和镜头
-  blocks/          可见表面网格生成
-  environment/     昼夜和地平线
-  interaction/     放置预览与选中效果
-src/ui/Hud.tsx     背包、详情、回收和方块集入口
-docs/              详细设计和方块规则
+  GameScene.tsx    scene, materials, merged meshes, and camera
+  blocks/          visible-surface geometry generation
+  environment/     day-night cycle and horizon
+  interaction/     placement preview and selection effects
+src/ui/Hud.tsx     inventory, details, recovery, and block-set actions
+docs/              detailed design and block rules
 ```
 
-## 文档
+## Documentation
 
-- [详细设计](./docs/design.md)
-- [七种方块放置规则](./docs/block-placement-rules.md)
-- [土](./docs/dirt-block.md)、[草](./docs/grass-block.md)、[沙子](./docs/sand-block.md)、[水](./docs/water-block.md)
-- [风与天气环境系统](./docs/environment-system.md)
-- [木头](./docs/wood-block.md)、[花岗岩](./docs/stone-block.md)、[玻璃](./docs/glass-block.md)
-- [Minecraft 水规则研究](./docs/minecraft-water-rules.md)
-- [代码代理开发约束](./agent.md)
+- [Detailed design](docs/design.md)
+- [Placement rules for the seven block types](docs/block-placement-rules.md)
+- Block rules: [dirt](docs/dirt-block.md), [grass](docs/grass-block.md), [sand](docs/sand-block.md), [water](docs/water-block.md), [wood](docs/wood-block.md), [granite](docs/stone-block.md), and [glass](docs/glass-block.md)
+- [Wind and weather system](docs/environment-system.md)
+- [Minecraft water-rule research](docs/minecraft-water-rules.md)
+- [Repository instructions for coding agents](AGENTS.md)
 
-## 开发原则
+## Development Principles
 
-- 基础地形必须由种子确定性生成，玩家改动只保存增量。
-- 放置规则集中在 `src/game/placement.ts`，不要在场景或 HUD 复制判断。
-- 世界查询通过活动区块的 `WorldGrid`，不能遍历或物化百万格地图。
-- 合并网格必须保留面到 `instanceId` 的映射，保证单格交互。
-- 行为调整需要同步代码、测试、详细设计和对应方块文档。
-- 修改后至少运行 `npm test`、`npm run build` 和 `git diff --check`。
+- Keep base terrain deterministic and persist only player-authored deltas.
+- Centralize placement rules in `src/game/placement.ts` instead of duplicating them in the scene or HUD.
+- Query the active world through `WorldGrid`; never iterate or materialize all one million cells.
+- Preserve face-to-instance mappings when merging geometry so each cell remains interactive.
+- Update code, tests, design documentation, and block documentation together when behavior changes.
+- Run `pnpm test`, `pnpm build`, and `git diff --check` before submitting changes.
+
+## License
+
+This project is available under the [MIT License](LICENSE).
+
+## Sponsorship
+
+Support ongoing development through [GitHub Sponsors](https://github.com/sponsors/shenzhepei).
