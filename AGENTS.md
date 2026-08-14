@@ -167,8 +167,8 @@ ground  土或花岗岩在地平线 y=0 起建
 每次修改至少运行：
 
 ```bash
-npm test
-npm run build
+pnpm test
+pnpm build
 git diff --check
 ```
 

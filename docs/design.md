@@ -286,4 +286,4 @@ Rapier 依赖仍保留给未来角色或动态对象；当前自由镜头不需�
 - 无距离雾，远景和地平线正常显示。
 - 晴、强风、雨、雪状态下草水响应一致，雨雪粒子和临时积雪正常。
 - 桌面和 `390x844` 移动视口没有文字或控件重叠。
-- `npm test`、`npm run build`、`git diff --check` 通过。
+- `pnpm test`、`pnpm build`、`git diff --check` 通过。
