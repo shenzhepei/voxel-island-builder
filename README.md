@@ -20,6 +20,8 @@ A browser-based 3D voxel building game set in a deterministic, fully editable `1
 
 Players can place, select, remove, and recover dirt, grass, sand, water, wood, granite, and glass one cell at a time. The current version focuses on building and does not include currency, passive resources, combat, or survival statistics.
 
+**[Play online](https://shenzhepei.github.io/voxel-island-builder/)**
+
 ## Features
 
 - Deterministic terrain generated from the `quick-game-v1` seed.

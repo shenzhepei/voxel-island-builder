@@ -2,6 +2,7 @@
   "name": "voxel-island-builder",
   "private": true,
   "version": "0.1.0",
+  "homepage": "https://shenzhepei.github.io/voxel-island-builder/",
   "type": "module",
   "packageManager": "pnpm@10.33.2",
   "engines": {
