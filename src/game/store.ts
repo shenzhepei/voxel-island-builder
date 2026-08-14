@@ -138,7 +138,7 @@ function commitRuntimeWorld(
   const normalizedWorldBlocks = requestedWorldBlocks.map((block) => {
     if (!isGeneratedBlock(block)) return block;
     const previous = previousById.get(block.instanceId);
-    if (!previous || samePosition(previous.position, block.position)) return block;
+    if (samePosition(previous!.position, block.position)) return block;
     return {
       ...block,
       instanceId: createInstanceId(`moved-${block.blockId}`),
@@ -402,8 +402,6 @@ export const useGameStore = create<GameStore>()(
           const connected = getConnectedBlocks(anchor, state.placedBlocks).filter(
             (block) => block.position.y > 0,
           );
-          if (connected.length === 0) return;
-
           const minX = Math.min(...connected.map((block) => block.position.x));
           const minY = Math.min(...connected.map((block) => block.position.y));
           const minZ = Math.min(...connected.map((block) => block.position.z));
@@ -449,8 +447,6 @@ export const useGameStore = create<GameStore>()(
           );
           if (!target) return;
 
-          const waterState = getWaterState(target);
-          const returnsInventory = waterState ? waterState.source : true;
           const nextInventory = withInitialInventory(state.inventory);
           const nextWorld = state.worldBlocks.filter(
             (block) => block.instanceId !== instanceId,
@@ -460,9 +456,7 @@ export const useGameStore = create<GameStore>()(
             ...commitRuntimeWorld(state, nextWorld),
             inventory: {
               ...nextInventory,
-              [target.blockId]:
-                (nextInventory[target.blockId] ?? 0) +
-                (returnsInventory ? 1 : 0),
+              [target.blockId]: nextInventory[target.blockId] + 1,
             },
             selectedInstanceId: null,
             hoveredPlacement: null,

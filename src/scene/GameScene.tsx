@@ -1386,7 +1386,7 @@ export function BlockInventoryModel({
           <meshPhysicalMaterial
             ref={waterSideMaterialRef}
             color={definition.color}
-            emissive={definition.emissive ?? "#000000"}
+            emissive={definition.emissive}
             emissiveIntensity={0.12}
             normalMap={waterMaps?.sideNormalMap}
             normalScale={waterSideNormalScale}
@@ -1412,7 +1412,7 @@ export function BlockInventoryModel({
             <meshPhysicalMaterial
               ref={waterTopMaterialRef}
               color={definition.topColor}
-              emissive={definition.emissive ?? "#000000"}
+              emissive={definition.emissive}
               emissiveIntensity={0.1}
               normalMap={waterMaps?.topNormalMap}
               normalScale={waterTopNormalScale}
@@ -1486,11 +1486,9 @@ export function BlockInventoryModel({
               ? dirtNormalScale
               : sandMaps
                 ? sandNormalScale
-                : structureMaps
-                  ? isStone
-                    ? graniteNormalScale
-                    : woodNormalScale
-                  : undefined
+                : isStone
+                  ? graniteNormalScale
+                  : woodNormalScale
           }
           roughnessMap={
             dirtMaps?.dirtRoughnessMap ??
@@ -1526,11 +1524,9 @@ export function BlockInventoryModel({
                 ? dirtNormalScale
                 : sandMaps
                   ? sandNormalScale
-                  : structureMaps
-                    ? isStone
-                      ? graniteNormalScale
-                      : woodNormalScale
-                    : undefined
+                  : isStone
+                    ? graniteNormalScale
+                    : woodNormalScale
             }
             roughnessMap={
               dirtMaps?.dirtRoughnessMap ??
@@ -1912,7 +1908,7 @@ function MergedBlockSurface({
           <meshPhysicalMaterial
             ref={waterMaterialRef}
             color={definition.topColor}
-            emissive={definition.emissive ?? "#000000"}
+            emissive={definition.emissive}
             emissiveIntensity={0.1}
             normalMap={waterMaps?.topNormalMap}
             normalScale={waterTopNormalScale}
@@ -1937,7 +1933,7 @@ function MergedBlockSurface({
           <meshPhysicalMaterial
             ref={waterMaterialRef}
             color={definition.color}
-            emissive={definition.emissive ?? "#000000"}
+            emissive={definition.emissive}
             emissiveIntensity={0.12}
             normalMap={waterMaps?.sideNormalMap}
             normalScale={waterSideNormalScale}
@@ -2001,11 +1997,9 @@ function MergedBlockSurface({
               ? dirtNormalScale
               : sandMaps
                 ? sandNormalScale
-                : structureMaps
-                  ? isStone
-                    ? graniteNormalScale
-                    : woodNormalScale
-                  : undefined
+                : isStone
+                  ? graniteNormalScale
+                  : woodNormalScale
           }
           roughnessMap={
             dirtMaps?.dirtRoughnessMap ??
@@ -2039,7 +2033,7 @@ function SelectedBlockOverlay() {
   );
 }
 
-function VoxelBlock({
+function FallingSandBlock({
   block,
   connections,
   worldGrid,
@@ -2050,7 +2044,6 @@ function VoxelBlock({
 }) {
   const groupRef = useRef<Group>(null);
   const initialized = useRef(false);
-  const definition = blocks[block.blockId];
   const selectedInstanceId = useGameStore((state) => state.selectedInstanceId);
   const selectedBuild = useGameStore((state) => state.selectedBuild);
   const selectInstance = useGameStore((state) => state.selectInstance);
@@ -2063,13 +2056,8 @@ function VoxelBlock({
   );
   const [x, y, z] = toWorldPosition(block.position);
   const topPosition = { ...block.position, y: block.position.y + 1 };
-  const isDirt = block.blockId === "normalBlock";
-  const isGrass = block.blockId === "grassBlock";
-  const sandMaps = block.blockId === "sandBlock" ? getSandTextures() : null;
-  const dirtMaps = isDirt ? getDirtTextures() : null;
-  const isWater = block.blockId === "waterBlock";
+  const sandMaps = getSandTextures();
   const blockBounds = getBlockBounds(connections, blockGap);
-  const waterBounds = getBlockBounds(connections, blockGap);
   const blockSize: [number, number, number] = [
     blockBounds.maxX - blockBounds.minX,
     blockBounds.maxY - blockBounds.minY,
@@ -2087,50 +2075,6 @@ function VoxelBlock({
   const canStack =
     selectedBuild?.type === "block" &&
     canPlaceBlock(selectedBuild.id, placementPosition, worldGrid).ok;
-  const waterMaps = useMemo(
-    () => (isWater ? cloneWaterTextures() : null),
-    [isWater],
-  );
-  const waterSideOpacity = 0.5;
-  const waterTopOpacity = 0.82;
-  const waterCornerHeights = useMemo<WaterCornerHeights>(
-    () => [1, 1, 1, 1],
-    [],
-  );
-  const waterTopGeometry = useMemo(
-    () => createWaterTopGeometry(waterCornerHeights, waterBounds),
-    [waterBounds.maxX, waterBounds.maxZ, waterBounds.minX, waterBounds.minZ, waterCornerHeights],
-  );
-  const waterSideGeometry = useMemo(
-    () => createWaterSideGeometry(waterCornerHeights, waterBounds, connections),
-    [
-      connections,
-      waterBounds.maxX,
-      waterBounds.maxZ,
-      waterBounds.minX,
-      waterBounds.minZ,
-      waterCornerHeights,
-    ],
-  );
-  const hasWaterAbove = isWater && connections.positiveY;
-
-  useEffect(
-    () => () => {
-      waterTopGeometry.dispose();
-      waterSideGeometry.dispose();
-    },
-    [waterSideGeometry, waterTopGeometry],
-  );
-
-  useEffect(
-    () => () => {
-      waterMaps?.surfaceMap.dispose();
-      waterMaps?.topNormalMap.dispose();
-      waterMaps?.sideNormalMap.dispose();
-    },
-    [waterMaps],
-  );
-
   useEffect(() => {
     if (!groupRef.current || initialized.current) return;
     groupRef.current.position.set(x, y, z);
@@ -2144,24 +2088,6 @@ function VoxelBlock({
     groupRef.current.position.y += (y - groupRef.current.position.y) * speed;
     groupRef.current.position.z += (z - groupRef.current.position.z) * speed;
 
-    if (waterMaps) {
-      const time = state.clock.elapsedTime;
-      const surfaceRepeat = waterMaps.surfaceMap.repeat.x;
-      const normalRepeat = waterMaps.topNormalMap.repeat.x;
-      const sideRepeat = waterMaps.sideNormalMap.repeat.x;
-      waterMaps.surfaceMap.offset.set(
-        (time * 0.006 + block.position.x * surfaceRepeat) % 1,
-        (time * 0.004 + block.position.z * surfaceRepeat) % 1,
-      );
-      waterMaps.topNormalMap.offset.set(
-        (time * -0.007 + block.position.x * normalRepeat) % 1,
-        (time * 0.011 + block.position.z * normalRepeat) % 1,
-      );
-      waterMaps.sideNormalMap.offset.set(
-        (time * -0.005 + block.position.x * sideRepeat) % 1,
-        (time * 0.008 + block.position.y * sideRepeat) % 1,
-      );
-    }
   });
 
   return (
@@ -2184,9 +2110,7 @@ function VoxelBlock({
           selectedLayerIndex >= 0
             ? (selectedLayerIndex + 1) % overlappingBlocks.length
             : clickedLayerIndex;
-        selectInstance(
-          overlappingBlocks[nextLayerIndex]?.instanceId ?? block.instanceId,
-        );
+        selectInstance(overlappingBlocks[nextLayerIndex].instanceId);
       }}
       onDoubleClick={(event) => {
         event.stopPropagation();
@@ -2201,116 +2125,39 @@ function VoxelBlock({
         setHoveredPlacement(null);
       }}
     >
-      {isGrass ? (
-        <mesh name="grass-hit-volume">
-          <boxGeometry args={[1, 1, 1]} />
-          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      <mesh castShadow receiveShadow position={blockOffset}>
+        <boxGeometry args={blockSize} />
+        <meshStandardMaterial
+          color="#ffffff"
+          normalMap={sandMaps.normalMap}
+          normalScale={sandNormalScale}
+          roughnessMap={sandMaps.roughnessMap}
+          roughness={0.92}
+          metalness={0}
+        />
+      </mesh>
+      {!connections.positiveY && (
+        <mesh
+          position={[
+            (blockBounds.minX + blockBounds.maxX) / 2,
+            blockBounds.maxY,
+            (blockBounds.minZ + blockBounds.maxZ) / 2,
+          ]}
+          rotation={[-Math.PI / 2, 0, 0]}
+        >
+          <planeGeometry args={[blockSize[0], blockSize[2]]} />
+          <meshStandardMaterial
+            color="#ffffff"
+            normalMap={sandMaps.normalMap}
+            normalScale={sandNormalScale}
+            roughnessMap={sandMaps.roughnessMap}
+            roughness={0.96}
+            metalness={0}
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
         </mesh>
-      ) : isWater ? (
-        <>
-          <mesh geometry={waterSideGeometry} receiveShadow>
-            <meshPhysicalMaterial
-              color={definition.color}
-              emissive={definition.emissive ?? "#000000"}
-              emissiveIntensity={0.12}
-              normalMap={waterMaps?.sideNormalMap}
-              normalScale={waterSideNormalScale}
-              roughness={0.18}
-              metalness={0}
-              ior={1.333}
-              reflectivity={0.45}
-              clearcoat={0.35}
-              clearcoatRoughness={0.18}
-              envMapIntensity={0.72}
-              transparent
-              opacity={waterSideOpacity}
-              depthWrite={false}
-              side={DoubleSide}
-            />
-          </mesh>
-          {!hasWaterAbove && (
-            <mesh geometry={waterTopGeometry}>
-              <meshPhysicalMaterial
-                color={definition.topColor}
-                emissive={definition.emissive ?? "#000000"}
-                emissiveIntensity={0.1}
-                normalMap={waterMaps?.topNormalMap}
-                normalScale={waterTopNormalScale}
-                map={waterMaps?.surfaceMap}
-                roughness={0.1}
-                metalness={0}
-                ior={1.333}
-                reflectivity={0.68}
-                clearcoat={1}
-                clearcoatRoughness={0.08}
-                envMapIntensity={1.4}
-                specularIntensity={1}
-                specularColor="#dff8ff"
-                transparent
-                opacity={waterTopOpacity}
-                depthWrite={false}
-                side={DoubleSide}
-              />
-            </mesh>
-          )}
-        </>
-      ) : (
-        <>
-          <mesh castShadow receiveShadow position={blockOffset}>
-            <boxGeometry args={blockSize} />
-            <meshStandardMaterial
-              color={dirtMaps ? "#ffffff" : definition.color}
-              emissive={definition.emissive ?? "#000000"}
-              emissiveIntensity={definition.emissive ? 0.2 : 0}
-              map={dirtMaps?.dirtMap}
-              normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
-              normalScale={
-                dirtMaps
-                  ? dirtNormalScale
-                  : sandMaps
-                    ? sandNormalScale
-                    : undefined
-              }
-              roughnessMap={dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap}
-              roughness={dirtMaps ? 0.92 : sandMaps ? 0.92 : 0.78}
-              metalness={0}
-            />
-          </mesh>
-          {!connections.positiveY && (
-            <mesh
-              position={[
-                (blockBounds.minX + blockBounds.maxX) / 2,
-                blockBounds.maxY,
-                (blockBounds.minZ + blockBounds.maxZ) / 2,
-              ]}
-              rotation={[-Math.PI / 2, 0, 0]}
-            >
-              <planeGeometry args={[blockSize[0], blockSize[2]]} />
-              <meshStandardMaterial
-                color={dirtMaps ? "#ffffff" : definition.topColor}
-                emissive={definition.emissive ?? "#000000"}
-                emissiveIntensity={definition.emissive ? 0.28 : 0}
-                map={dirtMaps?.dirtMap}
-                normalMap={dirtMaps?.dirtNormalMap ?? sandMaps?.normalMap}
-                normalScale={
-                  dirtMaps
-                    ? dirtNormalScale
-                    : sandMaps
-                      ? sandNormalScale
-                      : undefined
-                }
-                roughnessMap={
-                  dirtMaps?.dirtRoughnessMap ?? sandMaps?.roughnessMap
-                }
-                roughness={dirtMaps ? 0.92 : sandMaps ? 0.96 : 0.82}
-                metalness={0}
-                polygonOffset
-                polygonOffsetFactor={-1}
-                polygonOffsetUnits={-1}
-              />
-            </mesh>
-          )}
-        </>
       )}
       {canStack && (
         <mesh position={[0, 0.53, 0]} rotation={[-Math.PI / 2, 0, 0]}>
@@ -2386,9 +2233,7 @@ function BlockWorld() {
         selectedLayerIndex >= 0
           ? (selectedLayerIndex + 1) % overlappingBlocks.length
           : clickedLayerIndex;
-      selectInstance(
-        overlappingBlocks[nextLayerIndex]?.instanceId ?? block.instanceId,
-      );
+      selectInstance(overlappingBlocks[nextLayerIndex].instanceId);
     },
     onPointerMove: (block) => {
       const position =
@@ -2449,7 +2294,7 @@ function BlockWorld() {
         interactions={interactions}
       />
       {fallingSand.map((block) => (
-        <VoxelBlock
+        <FallingSandBlock
           key={block.instanceId}
           block={block}
           connections={connectionMap.get(block.instanceId)!}
@@ -2662,3 +2507,10 @@ export function GameScene() {
     </Canvas>
   );
 }
+
+export const gameSceneTesting = {
+  BlockWorld,
+  FallingSandBlock,
+  createGrassBladeMaterial,
+  writeHeightNormal,
+};

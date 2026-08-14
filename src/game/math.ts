@@ -64,10 +64,6 @@ export function canPlaceBlock(
     return { ok: false, reason: "这个位置已经有方块" };
   }
 
-  if (blockId === "waterBlock" && occupants.some(isLiquidBlock)) {
-    return { ok: false, reason: "这个位置已经有水" };
-  }
-
   if (position.y < 0) {
     return { ok: false, reason: "不能在地平线以下建造" };
   }
@@ -147,7 +143,7 @@ export function canPlaceBlockSet(
       ...part.position,
       y: part.position.y - 1,
     });
-    const samePositionParts = occupiedSet.get(key) ?? [];
+    const samePositionParts = occupiedSet.get(key)!;
     const samePositionIds = new Set(
       samePositionParts.map((candidate) => candidate.blockId),
     );

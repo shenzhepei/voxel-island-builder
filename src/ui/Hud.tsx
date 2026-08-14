@@ -122,7 +122,7 @@ function CubeIcon({ size = 18 }: { size?: number }) {
 }
 
 function InventoryIcon({ blockId, blockSet }: { blockId?: BlockId; blockSet?: BlockSetDefinition }) {
-  const parts = blockSet?.blocks ?? (blockId ? [{ blockId, offset: { x: 0, y: 0, z: 0 } }] : []);
+  const parts = blockSet?.blocks ?? [{ blockId: blockId!, offset: { x: 0, y: 0, z: 0 } }];
   const partAt = new Map<string, Set<BlockId>>();
   parts.forEach((part) => {
     const key = `${part.offset.x}:${part.offset.y}:${part.offset.z}`;
@@ -195,7 +195,7 @@ function BlockCard({ id }: { id: BlockId }) {
   const selectBlock = useGameStore((state) => state.selectBlock);
   const inventory = useGameStore((state) => state.inventory);
   const definition = blocks[id];
-  const count = inventory[id] ?? 0;
+  const count = inventory[id];
   const selected = selectedBuild?.type === "block" && selectedBuild.id === id;
 
   return (
