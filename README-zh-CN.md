@@ -11,6 +11,7 @@
 [![Three.js 0.171.0](https://img.shields.io/badge/Three.js-0.171.0-000000?style=flat-square&logo=threedotjs&logoColor=white)](https://threejs.org)
 [![Vite 6.0.5](https://img.shields.io/badge/Vite-6.0.5-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev)
 [![TypeScript 5.7.2](https://img.shields.io/badge/TypeScript-5.7.2-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Sass 1.102.0](https://img.shields.io/badge/Sass-1.102.0-CC6699?style=flat-square&logo=sass&logoColor=white)](https://sass-lang.com)
 [![Test Coverage](https://img.shields.io/codecov/c/github/shenzhepei/voxel-island-builder?style=flat-square&logo=codecov)](https://codecov.io/gh/shenzhepei/voxel-island-builder)
 [![License](https://img.shields.io/github/license/shenzhepei/voxel-island-builder?style=flat-square)](https://github.com/shenzhepei/voxel-island-builder/blob/HEAD/LICENSE)
 [![Sponsor](https://img.shields.io/github/sponsors/shenzhepei?style=flat-square&logo=githubsponsors&label=Sponsor)](https://github.com/sponsors/shenzhepei)
@@ -42,7 +43,7 @@
 
 | 领域 | 技术 |
 | --- | --- |
-| 工程 | Vite 6、TypeScript 5 |
+| 工程 | Vite 6、TypeScript 5、Sass/SCSS |
 | UI | React 18、Lucide React |
 | 3D | Three.js、React Three Fiber、Drei |
 | 地形 | Simplex Noise、固定种子、区块生成 |
