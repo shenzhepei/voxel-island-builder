@@ -22,9 +22,11 @@ Players can place, select, remove, and recover dirt, grass, sand, water, wood, g
 
 **[Play online](https://shenzhepei.github.io/voxel-island-builder/)**
 
+![Voxel Island Builder gameplay](docs/preview.webp)
+
 ## Features
 
-- Deterministic terrain generated from the `quick-game-v1` seed.
+- Versioned deterministic terrain that remains stable across sessions.
 - `16x16` chunk streaming with a `7x7` active-chunk window around the camera.
 - Per-cell editing across the entire `1000x1000` world with delta-only persistence.
 - A designed spawn area with houses, hills, a river, sandy banks, granite paths, and grassland.
@@ -103,7 +105,7 @@ WorldCell
   liquid[]      water
 ```
 
-Save format version `3` replaces legacy small-world saves with the deterministic world.
+Save format version `3` stores player-authored deltas while reconstructing base terrain from the versioned generator.
 
 ## Project Structure
 
