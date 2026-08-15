@@ -1,5 +1,6 @@
 import { GameScene } from "./scene/GameScene";
 import { Hud } from "./ui/Hud";
+import "./i18n";
 
 export default function App() {
   return (

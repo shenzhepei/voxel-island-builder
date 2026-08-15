@@ -27,6 +27,7 @@ Players can place, select, remove, and recover dirt, grass, sand, water, wood, g
 
 ## Features
 
+- Complete English and Simplified Chinese interface with an English first-visit default and locally persisted choice.
 - Versioned deterministic terrain that remains stable across sessions.
 - `16x16` chunk streaming with a `7x7` active-chunk window around the camera.
 - Per-cell editing across the entire `1000x1000` world with delta-only persistence.

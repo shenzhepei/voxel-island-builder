@@ -1,6 +1,8 @@
-import { CloudRain, Snowflake, Sun, Trash2, Wind } from "lucide-react";
+import { CloudRain, Languages, Snowflake, Sun, Trash2, Wind } from "lucide-react";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Canvas } from "@react-three/fiber";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { blockIds, blocks } from "../game/data";
 import { hasInventory } from "../game/math";
 import { getPlacementRule } from "../game/placement";
@@ -13,8 +15,19 @@ import {
   type BlockConnections,
 } from "../scene/GameScene";
 import { environmentRuntime } from "../scene/environment/runtime";
+import type { AppLanguage } from "../language";
+
+function blockName(t: TFunction, id: BlockId): string {
+  return t(`block.${id}`);
+}
+
+function displaySetName(t: TFunction, name: string): string {
+  const match = name.match(/^自定义方块集 (\d+)$/);
+  return match && t("inventory.sets") === "Block sets" ? `Custom block set ${match[1]}` : name;
+}
 
 function EnvironmentDebugPanel() {
+  const { t } = useTranslation();
   const enabled = useMemo(
     () =>
       new URLSearchParams(window.location.search).get("environmentDebug") ===
@@ -30,16 +43,16 @@ function EnvironmentDebugPanel() {
   if (!enabled) return null;
 
   const weatherOptions = [
-    { id: "auto" as const, label: "自动", icon: Wind },
-    { id: "clear" as const, label: "晴", icon: Sun },
-    { id: "rain" as const, label: "雨", icon: CloudRain },
-    { id: "snow" as const, label: "雪", icon: Snowflake },
+    { id: "auto" as const, label: t("debug.auto"), icon: Wind },
+    { id: "clear" as const, label: t("debug.clear"), icon: Sun },
+    { id: "rain" as const, label: t("debug.rain"), icon: CloudRain },
+    { id: "snow" as const, label: t("debug.snow"), icon: Snowflake },
   ];
   const manualWind = override.windStrength ?? 0.5;
 
   return (
-    <section className="environment-debug" aria-label="环境调试">
-      <div className="weather-segments" role="group" aria-label="固定天气">
+    <section className="environment-debug" aria-label={t("debug.panel")}>
+      <div className="weather-segments" role="group" aria-label={t("debug.weather")}>
         {weatherOptions.map((option) => {
           const Icon = option.icon;
           return (
@@ -64,7 +77,7 @@ function EnvironmentDebugPanel() {
       <div className="wind-control">
         <Wind size={16} />
         <input
-          aria-label="风力"
+          aria-label={t("debug.wind")}
           type="range"
           min="0"
           max="1"
@@ -80,7 +93,7 @@ function EnvironmentDebugPanel() {
         />
         <strong>
           {override.windStrength === null
-            ? "自动"
+            ? t("debug.auto")
             : override.windStrength.toFixed(2)}
         </strong>
         <label>
@@ -94,7 +107,7 @@ function EnvironmentDebugPanel() {
               })
             }
           />
-          自动
+          {t("debug.auto")}
         </label>
       </div>
     </section>
@@ -191,6 +204,7 @@ function InventoryIcon({ blockId, blockSet }: { blockId?: BlockId; blockSet?: Bl
 }
 
 function BlockCard({ id }: { id: BlockId }) {
+  const { t } = useTranslation();
   const selectedBuild = useGameStore((state) => state.selectedBuild);
   const selectBlock = useGameStore((state) => state.selectBlock);
   const inventory = useGameStore((state) => state.inventory);
@@ -204,7 +218,7 @@ function BlockCard({ id }: { id: BlockId }) {
       disabled={count <= 0}
       onClick={() => selectBlock(id)}
       type="button"
-      title={definition.name}
+      title={blockName(t, definition.id)}
     >
       <InventoryIcon blockId={id} />
       <span className="slot-count">{count}</span>
@@ -212,13 +226,14 @@ function BlockCard({ id }: { id: BlockId }) {
   );
 }
 
-function formatRecipe(recipe: Partial<Record<BlockId, number>>) {
+function formatRecipe(t: TFunction, recipe: Partial<Record<BlockId, number>>) {
   return Object.entries(recipe)
-    .map(([blockId, count]) => `${blocks[blockId as BlockId].name} x${count}`)
+    .map(([blockId, count]) => `${blockName(t, blockId as BlockId)} x${count}`)
     .join(" / ");
 }
 
 function BlockSetCard({ definition }: { definition: BlockSetDefinition }) {
+  const { t } = useTranslation();
   const selectedBuild = useGameStore((state) => state.selectedBuild);
   const selectBlockSet = useGameStore((state) => state.selectBlockSet);
   const inventory = useGameStore((state) => state.inventory);
@@ -231,7 +246,7 @@ function BlockSetCard({ definition }: { definition: BlockSetDefinition }) {
       disabled={!available}
       onClick={() => selectBlockSet(definition.id)}
       type="button"
-      title={`${definition.name}: ${formatRecipe(definition.recipe)}`}
+      title={`${displaySetName(t, definition.name)}: ${formatRecipe(t, definition.recipe)}`}
     >
       <InventoryIcon blockSet={definition} />
       <span className="slot-count">{definition.blocks.length}</span>
@@ -240,6 +255,7 @@ function BlockSetCard({ definition }: { definition: BlockSetDefinition }) {
 }
 
 function BlockDetails() {
+  const { t } = useTranslation();
   const selectedInstanceId = useGameStore((state) => state.selectedInstanceId);
   const worldBlocks = useGameStore((state) => state.worldBlocks);
   const selectedBuild = useGameStore((state) => state.selectedBuild);
@@ -261,7 +277,9 @@ function BlockDetails() {
   );
   const selectedSet =
     selectedBuild?.type === "set" ? customBlockSets.find((set) => set.id === selectedBuild.id) : null;
-  const selectedName = selectedSet?.name ?? (selectedBuild?.type === "block" ? blocks[selectedBuild.id].name : null);
+  const selectedName = selectedSet
+    ? displaySetName(t, selectedSet.name)
+    : selectedBuild?.type === "block" ? blockName(t, selectedBuild.id) : null;
   const canPlaceSelected =
     selectedSet
       ? hasInventory(inventory, selectedSet.recipe)
@@ -272,42 +290,42 @@ function BlockDetails() {
       : null;
   const placementAction =
     placementRule === "fall" && instance.blockId === "waterBlock"
-      ? "放到水面"
+      ? t("placement.waterSurface")
       : placementRule === "replace"
-        ? `替换当前${definition.name}格`
+        ? t("placement.replace", { name: blockName(t, definition.id) })
         : placementRule === "overlap"
-          ? "与草重叠"
+          ? t("placement.overlapGrass")
           : placementRule === "same"
-            ? "已有水"
-            : "放到上方";
+            ? t("placement.waterExists")
+            : t("placement.above");
   const placeLabel =
     selectedSet
-      ? `放到上方 / ${formatRecipe(selectedSet.recipe)}`
+      ? `${t("placement.above")} / ${formatRecipe(t, selectedSet.recipe)}`
       : selectedBuild?.type === "block"
-        ? `${placementAction} / 库存 ${inventory[selectedBuild.id]}`
-        : "放到上方";
+        ? `${placementAction} / ${t("placement.inventory", { count: inventory[selectedBuild.id] })}`
+        : t("placement.above");
 
   return (
     <section className="detail-panel">
       <div className="panel-title">
         <CubeIcon />
-        <h2>{definition.name}</h2>
+        <h2>{blockName(t, definition.id)}</h2>
       </div>
       <div className="detail-grid">
-        <span>类型</span>
-        <strong>{definition.category}</strong>
-        <span>尺寸</span>
+        <span>{t("detail.type")}</span>
+        <strong>{t(definition.category === "普通" ? "block.normal" : "block.special")}</strong>
+        <span>{t("detail.size")}</span>
         <strong>1x1x1</strong>
-        <span>坐标</span>
+        <span>{t("detail.coordinates")}</span>
         <strong>
           {instance.position.x}, {instance.position.y}, {instance.position.z}
         </strong>
         {overlappingBlocks.length > 0 && (
           <>
-            <span>同格</span>
+            <span>{t("detail.sameCell")}</span>
             <strong>
               {overlappingBlocks
-                .map((block) => blocks[block.blockId].name)
+                .map((block) => blockName(t, block.blockId))
                 .join(" + ")}
             </strong>
           </>
@@ -315,8 +333,8 @@ function BlockDetails() {
       </div>
       <p>
         {selectedName
-          ? `当前选中要放置的是「${selectedName}」。拆除后会把这个方块放回库存，之后可以再次放置。`
-          : "当前未进入建造状态。点击背包里的方块后，再点击世界方块即可放置。"}
+          ? t("detail.selected", { name: selectedName })
+          : t("detail.idle")}
       </p>
       {selectedName && (
         <button
@@ -329,18 +347,19 @@ function BlockDetails() {
       )}
       {!isGeneratedBlock(instance) && instance.position.y > 0 && (
         <button className="secondary-action" onClick={createBlockSetFromSelection}>
-          合成为方块集
+          {t("detail.makeSet")}
         </button>
       )}
       <button className="danger-action" onClick={() => removeBlock(instance.instanceId)}>
         <Trash2 size={16} />
-        拆除并回收
+        {t("detail.remove")}
       </button>
     </section>
   );
 }
 
 export function Hud() {
+  const { i18n, t } = useTranslation();
   const inventoryTab = useGameStore((state) => state.inventoryTab);
   const customBlockSets = useGameStore((state) => state.customBlockSets);
   const setInventoryTab = useGameStore((state) => state.setInventoryTab);
@@ -357,27 +376,34 @@ export function Hud() {
 
   return (
     <div className="hud">
+      <label className="language-control" title={t("language.label")}>
+        <Languages size={17} aria-hidden="true" />
+        <select aria-label={t("language.label")} value={i18n.language} onChange={(event) => void i18n.changeLanguage(event.target.value as AppLanguage)}>
+          <option value="en">{t("language.english")}</option>
+          <option value="zh-CN">{t("language.chinese")}</option>
+        </select>
+      </label>
       <EnvironmentDebugPanel />
       <aside className="catalog-panel">
         <div className="inventory-head">
           <div className="panel-title">
             <CubeIcon />
-            <h2>背包</h2>
+            <h2>{t("inventory.title")}</h2>
           </div>
-          <div className="inventory-tabs" role="tablist" aria-label="背包分类">
+          <div className="inventory-tabs" role="tablist" aria-label={t("inventory.categories")}>
             <button
               className={inventoryTab === "blocks" ? "is-active" : ""}
               onClick={() => setInventoryTab("blocks")}
               type="button"
             >
-              方块
+              {t("inventory.blocks")}
             </button>
             <button
               className={inventoryTab === "sets" ? "is-active" : ""}
               onClick={() => setInventoryTab("sets")}
               type="button"
             >
-              方块集
+              {t("inventory.sets")}
             </button>
           </div>
         </div>
@@ -387,7 +413,7 @@ export function Hud() {
             (customBlockSets.length > 0 ? (
               customBlockSets.map((definition) => <BlockSetCard key={definition.id} definition={definition} />)
             ) : (
-              <div className="empty-inventory">暂无方块集</div>
+              <div className="empty-inventory">{t("inventory.emptySets")}</div>
             ))}
         </div>
       </aside>

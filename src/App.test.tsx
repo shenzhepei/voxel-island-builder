@@ -131,6 +131,9 @@ beforeAll(async () => {
   const storage = new Map<string, string>();
   Object.assign(globalThis, {
     document: {
+      documentElement: { setAttribute: vi.fn() },
+      querySelector: vi.fn(() => ({ setAttribute: vi.fn() })),
+      title: "",
       createElement: (tag: string) =>
         tag === "canvas" ? createCanvas() : createNodeMock(),
     },
@@ -199,6 +202,10 @@ describe("application scene", () => {
 
     expect(renderer!.root.findByType("main").props.className).toBe("app-shell");
     expect(fiberRuntime.frameCallbacks.length).toBeGreaterThan(0);
+
+    const languageSelect = renderer!.root.findByProps({ "aria-label": "Language" });
+    await act(async () => languageSelect.props.onChange({ target: { value: "zh-CN" } }));
+    await act(async () => languageSelect.props.onChange({ target: { value: "en" } }));
 
     await act(async () => renderer!.unmount());
   });
@@ -304,7 +311,7 @@ describe("application scene", () => {
     });
     fiberRuntime.frameCallbacks.forEach((callback) => callback({ camera: testCamera, clock: { elapsedTime: 90 }, scene: testScene, size: { width: 800, height: 600 } }, 0.2));
 
-    const range = renderer!.root.findByProps({ "aria-label": "风力" });
+    const range = renderer!.root.findByProps({ "aria-label": "Wind strength" });
     range.props.onInput({ currentTarget: { value: "0.25" } });
     const checkbox = renderer!.root.findAllByType("input").find((node) => node.props.type === "checkbox")!;
     checkbox.props.onChange({ target: { checked: true } });
