@@ -23,7 +23,7 @@
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-i18next": "17.0.11",
+    "react-i18next": "17.0.12",
     "simplex-noise": "^4.0.3",
     "three": "^0.171.0",
     "three-stdlib": "^2.36.1",
